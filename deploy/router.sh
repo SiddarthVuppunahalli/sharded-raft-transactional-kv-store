@@ -6,8 +6,9 @@
 #   deploy/router.sh register  re-register ranges with current leaders
 #   deploy/router.sh down      stop the router
 #
-# ROUTER_REF picks the git ref holding 2-SharingAndMetadata
-# (default origin/feature/2_SAM_Branch). Router API: http://localhost:18080
+# ROUTER_REF picks the git ref holding 2-SharingAndMetadata (default
+# origin/feature/2_SAM_Branch; falls back to the folder in this checkout).
+# Router API: http://localhost:18080
 set -euo pipefail
 source "$(dirname "$0")/../faults/lib.sh"
 ROUTER_REF="${ROUTER_REF:-origin/feature/2_SAM_Branch}"
@@ -23,7 +24,15 @@ extract() {
   log "extracting router code from $ROUTER_REF"
   rm -rf "$ROOT/.router" && mkdir -p "$ROOT/.router"
   git -C "$ROOT" fetch -q origin 2>/dev/null || true
-  git -C "$ROOT" archive "$ROUTER_REF" 2-SharingAndMetadata | tar -x -C "$ROOT/.router"
+  if git -C "$ROOT" rev-parse -q --verify "$ROUTER_REF^{commit}" >/dev/null; then
+    git -C "$ROOT" archive "$ROUTER_REF" 2-SharingAndMetadata | tar -x -C "$ROOT/.router"
+  elif [[ -d "$ROOT/2-SharingAndMetadata" ]]; then
+    log "$ROUTER_REF not found; using the 2-SharingAndMetadata folder in this checkout"
+    cp -R "$ROOT/2-SharingAndMetadata" "$ROOT/.router/"
+    rm -rf "$ROOT/.router/2-SharingAndMetadata/data"   # start with an empty metadata store
+  else
+    log "router code not found (set ROUTER_REF)"; exit 1
+  fi
 }
 
 register() {
