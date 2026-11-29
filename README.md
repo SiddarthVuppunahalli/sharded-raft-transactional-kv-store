@@ -44,7 +44,6 @@ Each range has three replicas and commits through a Raft majority. The metadata 
 
 - `backend/` contains the Python metadata service, SQLite state machine, Raft HTTP transport, and client API.
 - `frontend/` contains the separate browser application and its Python development server.
-- `2-SharingAndMetadata/URLs.txt` documents the API paths, inputs, responses, and current implementation status.
 
 ## Current Metadata Prototype Technology
 
