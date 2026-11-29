@@ -4,7 +4,7 @@
 
 This project proposes a distributed key-value database that partitions keys into ranges and replicates each range with its own Raft consensus group (Multi-Raft). A metadata routing layer directs requests to the appropriate range leader and supports range splits and replica movement for horizontal scaling and shard balancing. Within a range, Raft provides leader election and durable log replication; quorum-backed reads and writes provide linearizable single-key operations while a majority of replicas is available. Multi-Version Concurrency Control (MVCC) keeps committed versions so transactions can read a consistent snapshot while other transactions write. For transactions spanning ranges, a durable coordinator uses two-phase commit (2PC) to record a single commit or abort decision across all participating Raft groups.
 
-The prototype will demonstrate replication, leader failover, range routing, concurrent transactions, and atomic cross-range writes. We will evaluate throughput, read and write latency, failover time, transaction completion, and correctness during node crashes and network partitions. Transaction isolation behavior will be specified and tested as part of the implementation.
+The prototype will demonstrate replication, leader failover, range routing, concurrent transactions, and atomic cross-range writes. We will evaluate throughput, read and write latency, failover time, transaction completion, and correctness during node crashes and network partitions. The initial transaction isolation target is **snapshot isolation**; serializable cross-range transactions are outside the initial scope.
 
 ## Business Value
 
@@ -40,31 +40,13 @@ flowchart TB
 
 Each range has three replicas and commits through a Raft majority. The metadata service stores the key-range map and allocates transaction timestamps; the router uses that map to find current leaders. Range splits and replica movement update the map as shards are balanced across nodes. For a cross-range transaction, the coordinator asks each participating leader to durably prepare; it then stores the final decision in the replicated metadata service before telling participants to commit or abort. After a crash, the coordinator replays that decision to finish any incomplete transaction. A range cannot accept new writes without a quorum, and prepared transactions may wait while the coordinator is unavailable.
 
-## Repository Layout
+## Proposed Technology Used
 
-- `backend/` contains the Python metadata service, SQLite state machine, Raft HTTP transport, and client API.
-- `frontend/` contains the separate browser application and its Python development server.
-
-## Current Metadata Prototype Technology
-
-| Component | Technology | Purpose |
+| Component | Proposed technology | Purpose |
 | --- | --- | --- |
-| Service implementation | Python 3.10+ | HTTP services and concurrency |
-| Metadata consensus transport | Python standard-library HTTP | Raft vote and append RPCs between metadata replicas |
-| Metadata persistence | SQLite in WAL mode with synchronous writes | Durable Raft log and applied range map |
-| Frontend development server | Python standard library | Serves the browser UI separately and proxies API calls |
-
-The current Python prototype covers the metadata control plane. Range Raft services, MVCC, transactions, Docker deployment, and evaluation tooling remain project work. See [URLs.txt](2-SharingAndMetadata/URLs.txt) for commands and endpoint details.
-
-## API, Infrastructure & Evaluation (Part 4)
-
-**Status: Completed.** Details in [4-API-Infra-Eval/README.md](4-API-Infra-Eval/README.md).
-
-- gRPC/Protobuf APIs ([`proto/kv/v1/kv.proto`](proto/kv/v1/kv.proto)) for client KV + transactions, the inter-node Raft transport, 2PC participants, and admin status
-- Docker Compose cluster (3 or 5 nodes) with crash, partition, and latency/loss fault injection ([`faults/`](faults))
-- Evaluation suite ([`eval/run_eval.sh`](eval/run_eval.sh)) measuring throughput, latency, failover time, linearizability, and transaction correctness under failures
-
-```bash
-docker compose up -d --build && docker compose run --rm tools kvctl wait-ready
-QUICK=1 eval/run_eval.sh     # results in results/<timestamp>/report.html
-```
+| Service implementation | Go | Concurrency and network services |
+| Inter-node communication | gRPC and Protocol Buffers | Typed APIs for routing, Raft transport, and transaction messages |
+| Consensus | `go.etcd.io/raft/v3` | Separate Raft state machines for each key range and replicated metadata |
+| Local storage | Pebble | Persistent Raft state and versioned key-value records |
+| Deployment | Docker Compose | Reproducible multi-node development and failure experiments |
+| Evaluation | Go tests and fault-injection scripts | Check transaction correctness, throughput, latency, and recovery under crashes and partitions |
