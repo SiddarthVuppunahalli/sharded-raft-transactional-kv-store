@@ -44,6 +44,13 @@ func (s *participantService) record(ctx context.Context, id string, rid uint64) 
 	}
 	for _, participant := range r.Participants {
 		if participant == rid {
+			for _, b := range r.ParticipantRanges {
+				if b.ID == rid {
+					if err := s.n.validateLocalBinding(b); err != nil {
+						return r, status.Error(codes.FailedPrecondition, err.Error())
+					}
+				}
+			}
 			return r, nil
 		}
 	}
@@ -62,6 +69,9 @@ func (s *participantService) Prepare(ctx context.Context, req *kvpb.PrepareReque
 	}
 	if r.Start != req.StartTimestamp.WallTime {
 		return nil, status.Error(codes.FailedPrecondition, "start timestamp differs from journal")
+	}
+	if s.n.cfg.EnableTopologyFencing && len(r.ParticipantRanges) == 0 {
+		return nil, status.Error(codes.FailedPrecondition, "prepare requires journaled participant range bindings")
 	}
 	if r.Status != "PENDING" {
 		return &kvpb.PrepareResponse{Vote: kvpb.PrepareResponse_NO, Reason: "transaction already decided"}, nil

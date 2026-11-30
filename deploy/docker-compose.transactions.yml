@@ -20,6 +20,7 @@ services:
     environment:
       KV_TRANSACTIONS: "true"
       KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
       KV_METADATA_URLS: http://metadata:8080,http://metadata2:8080,http://metadata3:8080
     volumes: [kv1-txn-data:/data]
   kv2:
@@ -29,6 +30,7 @@ services:
     environment:
       KV_TRANSACTIONS: "true"
       KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
       KV_METADATA_URLS: http://metadata:8080,http://metadata2:8080,http://metadata3:8080
     volumes: [kv2-txn-data:/data]
   kv3:
@@ -37,6 +39,7 @@ services:
     environment:
       KV_TRANSACTIONS: "true"
       KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
       KV_METADATA_URLS: http://metadata:8080,http://metadata2:8080,http://metadata3:8080
     volumes: [kv3-txn-data:/data]
   metadata:

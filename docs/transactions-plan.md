@@ -19,7 +19,7 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 3. [x] Pebble atomic batches and internal Raft participant integration; snapshot read barriers; tests with restart.
    - Durable participant dispatch, checkpoint restart floors and deterministic rejection results are implemented. Ordered snapshot commands capture MVCC values/blocking intents at apply. Embedded Node participant methods, public participant RPCs and a metadata decision resolver are tested.
 4. [x] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, stable retry IDs and terminal recovery; register gRPC APIs.
-   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Owned PENDING expiry-abort recovery passed its Docker owner-process-loss gate. Topology fencing and precisely instrumented public-coordinator crashes remain open. Ownership transfer to commit is not implemented.
+   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Owned PENDING expiry-abort recovery and static topology fencing passed their Docker regression/read-only audit gates. Physical migration and precisely instrumented public-coordinator crashes remain open. Ownership transfer to commit is not implemented.
 5. [x] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
    - HTTP and gRPC paths use MVCC in transaction mode; read-only participants and partial cross-range commit resolution are tested. Legacy volume migration is not implemented; transaction mode rejects unversioned records.
 6. [x] Docker services and persistent volumes; three metadata replicas; observed startup/readiness and restart recovery.
@@ -33,7 +33,7 @@ Run metadata unit and real multi-replica tests. Run Go state-machine tests, then
 
 ## Checkpoint
 
-The user validated metadata and the initial storage foundation, then the full Go suite for both `942f5b2` and snapshot checkpoint `e250080`. Public APIs and versioned single-key operations are now implemented against the chosen metadata contract (`metadata-handoff.md`). New end-to-end tests use in-memory gRPC, real Raft/Pebble and a metadata HTTP fixture; they do not validate the teammate's live endpoint or a Docker cluster. Pending coordinator takeover still requires a metadata-enforced ownership/lease design; no automatic timeout abort is claimed.
+Public APIs and versioned single-key operations are implemented against the chosen metadata contract (`metadata-handoff.md`). Local and user-run Docker checks now cover terminal recovery, owned-PENDING expiry aborts, metadata endpoint failover, static topology bindings and restart persistence. Metadata quorum decisions fence abandoned owners; local timeouts never imply abort. The topology audit is read-only, and physical online splits/moves remain unsupported. Live teammate integration, exact public-coordinator crash windows, backup restoration and race checks remain open. Detailed historical checkpoints and their validation boundaries follow below.
 
 Subsequent user-run Docker validation passed the baseline, observed leader crash,
 KV network isolation, metadata-peer crash and KV/metadata restart cases described
@@ -281,3 +281,59 @@ commit, legacy PENDING migration, topology fencing, backup restoration, live
 teammate integration or race-detector pass is claimed. Scripts/binaries/raw
 results remain ignored; only production source, unit tests and documentation
 belong in the commits.
+
+## Static topology fencing checkpoint
+
+After `90b6019`, the next change binds participant descriptors in Begin and
+checks them atomically against the metadata map before timestamp allocation.
+Metadata rejects structural edits to ranges referenced by any retained journal
+record, including completed/legacy records. Leader changes and replica-order
+normalization remain allowed. A quorum-backed read-only topology endpoint reports
+the pins. Go checks metadata/local boundaries and actual stable voters, validates
+journal bindings at participants, and persists a range identity after validated
+use so changed startup configuration cannot reinterpret bound directories.
+
+`KV_TXN_TOPOLOGY_FENCING` / `--txn-topology-fencing` is opt-in, defaults to false
+for external compatibility, and is enabled in the local overlay. Existing
+directories are adopted only after metadata/local validation. This is a static,
+fail-closed safety boundary: there are no physical split/move APIs in this
+checkout. Pins cannot be dropped on ack while snapshots/retries are retained.
+Full online migration requires storage-side fencing/state transfer and a
+topology reservation protocol, coordinated with the shard-management component.
+See `transaction-topology.md` and the updated teammate handoff.
+
+Local checks cover actual committed metadata split/replica rejection, stale
+Begin, completed-history/legacy pins, leaders changing, malformed/missing binding
+support, participant/local mismatch, cross-range bound transactions/retries,
+snapshot route checks and persistent identity restart rejection. The ignored
+owner-process probe now creates bound records. The new `topology-fencing` Docker
+scenario is read-only: it compares pins and live metadata/physical descriptors.
+It never attempts structural edits or physical migrations on the user's volumes.
+The new Docker regression/audit gate has now passed as recorded below; no real
+online split/move is claimed.
+
+Validation in the assistant session: all 23 Python metadata transaction/Raft
+tests, `go test ./transactions ./multiraft -count=1 -timeout=90s`, selected public/
+participant/embedded/client/topology server tests, `go vet ./...`, 14 ignored
+runner regressions, Compose validation, probe compilation and `git diff --check`
+passed. The subsequent user-terminal Go checks and five-case Docker regression/
+audit run also passed. No scripts, probe binaries or raw outputs are tracked.
+
+## Validated static-topology checkpoint
+
+The November 30 user-terminal run passed all 23 Python metadata transaction/Raft
+tests, full Go tests/vet, image rebuild, and all five selected Docker scenarios:
+
+| Scenario | Observed result |
+|---|---|
+| Bound owner abandonment | Requests abandoned after 0/1/2 prepares became ABORTED with acknowledgments [1,2]. Participant bindings, owner and start timestamps survived expiry/recovery. Late operations were fenced, new cross-range writes/readbacks succeeded, and unrelated bank balances were preserved. |
+| Read-only topology audit | Both range IDs were pinned under retained-history policy with onlineChangesSupported false. Metadata/physical boundaries and replica IDs [1,2,3] matched. No structural map edit or physical migration was attempted. |
+| Front metadata failure | 33 new fully acknowledged COMMITTED transactions above post-fault timestamp barrier 4511 were observed before healing; these include read-only transactions. Bank output: 101 completed attempts including 43 aborts, 38 audits, 0 violations and 0 request errors. |
+| All KV nodes restarted | All ten balances matched exactly; total remained 1000. |
+| All metadata replicas restarted | The selected committed record/acknowledgments were identical, balances were preserved, and timestamps increased from 4868 to 4881. |
+
+Actual structural-change rejection and stale-Begin ordering are covered in
+metadata state-machine tests. This Docker run validates bound transaction paths,
+read-only topology consistency and existing recovery/persistence behavior. It
+does not demonstrate physical online splits/moves, state transfer, backup
+restoration, exact coordinator hard-kill windows, or race-detector success.

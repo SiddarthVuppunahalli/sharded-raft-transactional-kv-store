@@ -89,3 +89,14 @@ an unknown outcome; existing status resolution and intent preservation still
 apply. Independently writable clusters are not valid fallback endpoints.
 
 MVCC version and terminal-decision garbage collection are deferred until snapshot and retry horizons are defined. Track their growth during evaluation.
+
+## Static topology fence
+
+`KV_TXN_TOPOLOGY_FENCING=true` binds the complete participant descriptors at Begin
+and validates metadata/local boundaries and actual stable voter IDs before work.
+Participants validate the journaled bindings, and range identity is persisted
+after metadata-validated use. Metadata rejects structural changes for ranges
+referenced by retained history, including completed records; leader hints remain
+mutable. The read-only topology endpoint exposes these pins. This guards fixed
+topology; online splits, moves and membership transitions are still unsupported.
+See `transaction-topology.md` for the extension and migration boundary.

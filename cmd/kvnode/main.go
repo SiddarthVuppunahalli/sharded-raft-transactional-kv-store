@@ -45,6 +45,7 @@ func main() {
 	metadataURLs := flag.String("metadata-urls", env("KV_METADATA_URLS", ""), "comma-separated replica base URLs of the same metadata cluster, in fallback order")
 	transactions := flag.Bool("transactions", env("KV_TRANSACTIONS", "false") == "true", "enable durable public transactions (requires metadata URL and data directory)")
 	recovery := flag.Bool("transaction-recovery", env("KV_TXN_RECOVERY", "false") == "true", "enable coordinator leases (requires metadata lease API support)")
+	topology := flag.Bool("txn-topology-fencing", env("KV_TXN_TOPOLOGY_FENCING", "false") == "true", "bind transaction range identities (requires metadata topology support)")
 	timeout := flag.Duration("request-timeout", mustDur(env("KV_REQUEST_TIMEOUT", "2s")), "per-request raft commit timeout")
 	flag.Parse()
 
@@ -86,6 +87,7 @@ func main() {
 		MetadataURLs:              strings.FieldsFunc(*metadataURLs, func(r rune) bool { return r == ',' }),
 		EnableTransactions:        *transactions,
 		EnableTransactionRecovery: *recovery,
+		EnableTopologyFencing:     *topology,
 	})
 	if err != nil {
 		log.Fatal(err)

@@ -49,6 +49,18 @@ Metadata journals lease-expiry aborts through Raft; the Go worker delivers and
 acknowledges them. Legacy PENDING records are not migrated or auto-aborted.
 The flag defaults to false outside the overlay for baseline API compatibility.
 
+The overlay also enables `KV_TXN_TOPOLOGY_FENCING=true` /
+`--txn-topology-fencing`; upgrade metadata first when enabling it elsewhere.
+Transactions bind range boundaries/voter IDs, and metadata history pins reject
+incompatible structural edits. The current KV server still has fixed ranges;
+physical splits/moves must remain disabled. This is a static safety fence, not
+an online migration implementation. See `transaction-topology.md`.
+
+The rebuilt overlay passed its read-only topology audit and the bound owner
+recovery, front metadata failure and restart persistence scenarios. Both ranges
+reported matching physical/metadata descriptors and retained-history pins. The
+bank workload recorded 38 audits, zero violations and zero request errors.
+
 The overlay supplies all three metadata URLs. The client remembers a successful
 endpoint and tries each replica once on transport failures or HTTP 502/503/504,
 with a two-second attempt limit and a share of the caller's remaining deadline.

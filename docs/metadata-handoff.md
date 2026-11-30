@@ -155,3 +155,24 @@ The local prototype implements this extension; the Docker owner-process-loss
 probe passed for 0/1/2 prepares, late-operation fencing and successful new writes. It
 requires a follow-up to the earlier baseline teammate message. No ownership
 transfer to a replacement committing coordinator is part of this extension.
+
+## Optional static topology fencing extension
+
+The local overlay enables `KV_TXN_TOPOLOGY_FENCING=true`; its full contract and
+limitations are in `transaction-topology.md`. Begin accepts and returns
+`participantRanges: [{id,startKey,endKey,replicaIds}, ...]`, covering the complete
+participant set without leader IDs. Check them against the current map in the
+same committed operation as Begin, before allocating its timestamp. Preserve
+the bindings on all record responses; mismatches are rejected, never ignored.
+
+Retained transaction history, including completed/legacy records, pins each
+referenced range's boundaries and replica set. The metadata command API must
+reject incompatible replace_ranges/set_replicas with HTTP 409, while allowing
+leader changes and the same members in a different order. Do not release the
+pin just because all participants acknowledged: snapshots and retries remain.
+
+GET `/internal/transactions/topology` reports the pinned IDs and
+`onlineChangesSupported:false` for control-plane visibility. It is not a
+migration reservation. Keep physical splits/moves disabled for transaction
+ranges until storage-side migration/fencing is integrated. The local prototype
+does not yet implement those physical APIs.

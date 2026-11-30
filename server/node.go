@@ -55,6 +55,7 @@ type Config struct {
 	Participant               kvpb.TxnParticipantServer // nil = not registered
 	EnableTransactions        bool                      // opt-in public coordinator and participant RPCs
 	EnableTransactionRecovery bool                      // opt-in metadata-owned leases; requires lease API support
+	EnableTopologyFencing     bool                      // opt-in immutable metadata/local range bindings
 	MetadataHTTPClient        *http.Client              // optional transport injection/custom timeout
 }
 
@@ -89,6 +90,9 @@ type applyResult struct {
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	if cfg.EnableTopologyFencing && !cfg.EnableTransactions {
+		return nil, fmt.Errorf("topology fencing requires transaction mode")
+	}
 	if cfg.EnableTransactionRecovery && !cfg.EnableTransactions {
 		return nil, fmt.Errorf("transaction recovery requires transaction mode")
 	}
@@ -163,6 +167,12 @@ func NewNode(cfg Config) (*Node, error) {
 			}
 			n.storages = append(n.storages, st)
 			if cfg.EnableTransactions {
+				expected := transactions.MetadataRange{ID: desc.ID, StartKey: desc.StartKey, EndKey: desc.EndKey, ReplicaIDs: peerIDs}.Binding()
+				if err := st.CheckRangeIdentity(expected); err != nil {
+					n.manager.Stop()
+					n.closeStorages()
+					return nil, err
+				}
 				legacy, err := st.HasLegacyValues()
 				if err != nil || legacy {
 					n.manager.Stop()

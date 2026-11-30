@@ -64,12 +64,13 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 		return reply(200, transactions.Route{Version: 1, Range: transactions.MetadataRange{ID: id, StartKey: start, EndKey: end, ReplicaIDs: []uint64{1}, LeaderID: 1}})
 	}
 	var body struct {
-		ID           string   `json:"txnId"`
-		Hash         string   `json:"requestHash"`
-		Participants []uint64 `json:"participants"`
-		Status       string   `json:"status"`
-		RangeID      uint64   `json:"rangeId"`
-		OwnerToken   string   `json:"ownerToken"`
+		ID                string                      `json:"txnId"`
+		Hash              string                      `json:"requestHash"`
+		Participants      []uint64                    `json:"participants"`
+		Status            string                      `json:"status"`
+		RangeID           uint64                      `json:"rangeId"`
+		OwnerToken        string                      `json:"ownerToken"`
+		ParticipantRanges []transactions.RangeBinding `json:"participantRanges"`
 	}
 	if req.Body != nil {
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -99,9 +100,30 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 			if r.Hash != body.Hash || fmt.Sprint(r.Participants) != fmt.Sprint(body.Participants) {
 				return reply(400, map[string]string{"error": "immutable request"})
 			}
+			if len(r.ParticipantRanges) > 0 && len(body.ParticipantRanges) > 0 && !transactions.SameRangeBindings(r.ParticipantRanges, body.ParticipantRanges) {
+				return reply(400, map[string]string{"error": "immutable topology"})
+			}
 		} else {
+			if len(body.ParticipantRanges) > 0 {
+				expected := []transactions.RangeBinding{}
+				for _, id := range body.Participants {
+					b := transactions.RangeBinding{ID: id, ReplicaIDs: []uint64{1}}
+					if id == 1 {
+						b.EndKey = "m"
+					} else if id == 2 {
+						b.StartKey = "m"
+					} else {
+						return reply(409, map[string]string{"error": "unknown range"})
+					}
+					expected = append(expected, b)
+				}
+				if !transactions.SameRangeBindings(expected, body.ParticipantRanges) {
+					return reply(409, map[string]string{"error": "stale topology"})
+				}
+			}
 			f.clock++
 			r = transactions.Record{ID: body.ID, Hash: body.Hash, Participants: body.Participants, Start: f.clock, Status: "PENDING", Acknowledged: []uint64{}}
+			r.ParticipantRanges = body.ParticipantRanges
 			if body.OwnerToken != "" {
 				r.OwnerToken, r.LeaseExpires = body.OwnerToken, f.leaseTick+30
 			}

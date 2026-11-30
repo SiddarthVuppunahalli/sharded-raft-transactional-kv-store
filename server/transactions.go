@@ -123,6 +123,11 @@ func (t *transactionRuntime) Txn(ctx context.Context, req *kvpb.TxnRequest) (*kv
 			}
 			routes = append(routes, route)
 		}
+		if t.n.cfg.EnableTopologyFencing {
+			if err := t.n.validateLocalBinding(route.Range.Binding()); err != nil {
+				return err
+			}
+		}
 		keyRanges[key] = route.Range.ID
 		if _, ok := intents[route.Range.ID]; !ok {
 			intents[route.Range.ID] = transactions.Intent{}
@@ -152,7 +157,13 @@ func (t *transactionRuntime) Txn(ctx context.Context, req *kvpb.TxnRequest) (*kv
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	hash := sha256.Sum256(wire)
-	record, err := t.coordinator().Begin(ctx, req.TxnId, ids, hex.EncodeToString(hash[:]))
+	coordinator := t.coordinator()
+	if t.n.cfg.EnableTopologyFencing {
+		for _, route := range routes {
+			coordinator.ParticipantRanges = append(coordinator.ParticipantRanges, route.Range.Binding())
+		}
+	}
+	record, err := coordinator.Begin(ctx, req.TxnId, ids, hex.EncodeToString(hash[:]))
 	if err != nil {
 		return nil, transactionError(err)
 	}
@@ -278,6 +289,18 @@ func (n *Node) transactionalRead(ctx context.Context, key string, snapshot uint6
 	group, err := n.manager.Lookup(key)
 	if err != nil {
 		return transactions.Value{}, err
+	}
+	if n.cfg.EnableTopologyFencing {
+		route, err := n.txns.metadata.Lookup(ctx, key)
+		if err != nil {
+			return transactions.Value{}, err
+		}
+		if route.Range.ID != group.Descriptor().ID {
+			return transactions.Value{}, fmt.Errorf("snapshot range differs from metadata")
+		}
+		if err := n.validateLocalBinding(route.Range.Binding()); err != nil {
+			return transactions.Value{}, err
+		}
 	}
 	if snapshot == 0 {
 		snapshot, err = n.txns.metadata.NextTimestamp(ctx)
