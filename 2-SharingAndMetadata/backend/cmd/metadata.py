@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -111,7 +112,7 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
                 record = store.transaction(txn_id)
                 self.send_json(200 if record else 404, record or {"error": "unknown transaction"})
             elif self.command == "POST" and path in (
-                "/internal/transactions/begin", "/internal/transactions/decide", "/internal/transactions/ack"
+                "/internal/transactions/begin", "/internal/transactions/decide", "/internal/transactions/ack", "/internal/transactions/renew"
             ):
                 command = self.read_json()
                 command["type"] = "txn_" + path.rsplit("/", 1)[1]
@@ -364,6 +365,25 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
     return Handler
 
 
+def start_lease_clock(node: RaftNode, store: MetadataStore, interval: float = 1) -> threading.Thread:
+    """Only the leader proposes ticks; expiry is applied identically by Raft."""
+    def run_clock():
+        while not node.stop_event.wait(interval):
+            with node.lock:
+                leading = node.role == "leader"
+            if not leading:
+                continue
+            if not any(r["status"] == "PENDING" and r.get("ownerToken") for r in store.outstanding_transactions()):
+                continue
+            try:
+                node.propose({"type": "txn_lease_tick"})
+            except (RuntimeError, ValueError):
+                pass # no quorum/changed leader: pause expiry, never guess abort
+    thread = threading.Thread(target=run_clock, name="metadata-lease-clock", daemon=True)
+    thread.start()
+    return thread
+
+
 def run() -> None:
     node_id = int(os.environ.get("METADATA_NODE_ID", "1"))
     if node_id <= 0:
@@ -390,6 +410,7 @@ def run() -> None:
     node = RaftNode(node_id, peers, store)
     raft_server = serve_raft(node, listen_address(raft_address))
     tick = node.start()
+    lease_tick = start_lease_clock(node, store)
     http_server = ThreadingHTTPServer(
         listen_address(http_address), make_api_handler(node, store, http_peers, range_nodes)
     )
@@ -402,6 +423,7 @@ def run() -> None:
     finally:
         node.close()
         tick.join()
+        lease_tick.join()
         http_server.server_close()
         raft_server.shutdown()
         raft_server.server_close()

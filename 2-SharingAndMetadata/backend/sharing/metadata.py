@@ -48,6 +48,10 @@ class MetadataStore:
                 id INTEGER PRIMARY KEY CHECK (id = 1), timestamp INTEGER NOT NULL
             );
             INSERT OR IGNORE INTO metadata_clock VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS transaction_lease_clock (
+                id INTEGER PRIMARY KEY CHECK (id = 1), tick INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO transaction_lease_clock VALUES (1, 0);
             CREATE TABLE IF NOT EXISTS transactions (
                 txn_id TEXT PRIMARY KEY,
                 record TEXT NOT NULL
@@ -207,12 +211,28 @@ class MetadataStore:
         All checks precede mutations: a rejected command must have no effects.
         A final decision and its timestamp are one atomic replicated operation.
         """
+        if command["type"] == "txn_lease_tick":
+            # Replicated logical time, independent of MVCC timestamps and host
+            # clocks. No quorum means no ticks and no inferred aborts.
+            self.db.execute("UPDATE transaction_lease_clock SET tick=tick+1 WHERE id=1")
+            tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
+            expired = 0
+            for record in self.outstanding_transactions():
+                if record["status"] == "PENDING" and record.get("ownerToken") and record["leaseExpiresAtTick"] <= tick:
+                    record["status"] = "ABORTED"
+                    self.db.execute("UPDATE transactions SET record=? WHERE txn_id=?",
+                                    (json.dumps(record, separators=(",", ":")), record["txnId"]))
+                    expired += 1
+            return {"tick": tick, "expired": expired}
         txn_id = command.get("txnId")
         if not isinstance(txn_id, str) or not txn_id or len(txn_id) > 128:
             raise MetadataError("transaction ID must be 1..128 characters")
         kind = command["type"]
         record = self.transaction(txn_id)
         if kind == "txn_begin":
+            owner = command.get("ownerToken")
+            if owner is not None and (not isinstance(owner, str) or not owner or len(owner) > 128):
+                raise MetadataError("ownerToken must be 1..128 characters")
             request_hash = command.get("requestHash")
             if not isinstance(request_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", request_hash):
                 raise MetadataError("requestHash must be a lowercase SHA-256 digest")
@@ -225,11 +245,22 @@ class MetadataStore:
             if record:
                 if record["participants"] != participants or record["requestHash"] != request_hash:
                     raise MetadataError("transaction request and participant set are immutable")
+                # Begin never steals ownership or renews an abandoned lease.
                 return record
             self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
             timestamp = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
             record = dict(txnId=txn_id, requestHash=request_hash, participants=participants, acknowledged=[],
                           startTimestamp=timestamp, commitTimestamp=0, status="PENDING")
+            if owner is not None:
+                tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
+                record.update(ownerToken=owner, leaseExpiresAtTick=tick + 30)
+        elif kind == "txn_renew":
+            if record is None or not record.get("ownerToken") or command.get("ownerToken") != record["ownerToken"]:
+                raise MetadataError("transaction owner is fenced")
+            if record["status"] != "PENDING":
+                return record # terminal retries cannot resurrect the lease
+            tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
+            record["leaseExpiresAtTick"] = tick + 30
         elif kind == "txn_decide":
             if record is None:
                 raise MetadataError("transaction must be begun before deciding")
@@ -240,6 +271,8 @@ class MetadataStore:
                 if record["status"] != decision:
                     raise MetadataError("transaction decision is immutable")
                 return record
+            if record.get("ownerToken") and command.get("ownerToken") != record["ownerToken"]:
+                raise MetadataError("transaction owner is fenced")
             if decision == "COMMITTED":
                 self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
                 record["commitTimestamp"] = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]

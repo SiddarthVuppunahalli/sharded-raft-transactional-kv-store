@@ -7,7 +7,7 @@ import threading
 import urllib.request
 from http.server import ThreadingHTTPServer
 
-from backend.cmd.metadata import make_api_handler
+from backend.cmd.metadata import make_api_handler, start_lease_clock
 from backend.sharing.metadata import MetadataStore
 from backend.sharing.raft import RaftNode, serve_raft
 
@@ -42,6 +42,24 @@ class TransactionRaftTest(unittest.TestCase):
                 call("/ack", dict(txnId="api", rangeId=1))
                 call("/ack", dict(txnId="api", rangeId=2))
                 self.assertEqual(call("")["transactions"], [])
+                owned = call("/begin", dict(txnId="owned-api", participants=[1], requestHash="c" * 64, ownerToken="process-1"))
+                self.assertEqual(owned["ownerToken"], "process-1")
+                self.assertEqual(call("/renew", dict(txnId="owned-api", ownerToken="process-1")), owned)
+                lease_tick = start_lease_clock(node, store, interval=0.01)
+                try:
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        expired = call("/status?txnId=owned-api")
+                        if expired["status"] == "ABORTED":
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual(expired["status"], "ABORTED")
+                    with self.assertRaises(urllib.error.HTTPError) as late:
+                        call("/decide", dict(txnId="owned-api", status="COMMITTED", ownerToken="process-1"))
+                    self.assertEqual(late.exception.code, 400)
+                finally:
+                    node.close()
+                    lease_tick.join(timeout=5)
             finally:
                 node.close()
                 tick.join(timeout=5)
@@ -82,6 +100,7 @@ class TransactionRaftTest(unittest.TestCase):
             first = leader(nodes)
             first.propose(dict(type="txn_begin", txnId="cross-range", participants=[1, 2], requestHash="a" * 64))
             committed = first.propose(dict(type="txn_decide", txnId="cross-range", status="COMMITTED"))
+            owned = first.propose(dict(type="txn_begin", txnId="abandoned", participants=[1,2], requestHash="d"*64, ownerToken="lost-process"))
             first.close()
             servers[first.id - 1].shutdown()
             remaining = [node for node in nodes if node is not first]
@@ -90,7 +109,14 @@ class TransactionRaftTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 second.propose(dict(type="txn_decide", txnId="cross-range", status="ABORTED"))
             second.propose(dict(type="txn_ack", txnId="cross-range", rangeId=1))
-            self.assertEqual(len(second.store.outstanding_transactions()), 1)
+            for _ in range(30):
+                second.propose(dict(type="txn_lease_tick"))
+            expired = second.store.transaction("abandoned")
+            self.assertEqual(expired["startTimestamp"], owned["startTimestamp"])
+            self.assertEqual(expired["status"], "ABORTED")
+            with self.assertRaises(ValueError):
+                second.propose(dict(type="txn_decide", txnId="abandoned", status="COMMITTED", ownerToken="lost-process"))
+            self.assertEqual(len(second.store.outstanding_transactions()), 2)
         finally:
             for node in nodes:
                 node.close()
