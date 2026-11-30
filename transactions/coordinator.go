@@ -14,15 +14,16 @@ import (
 
 // Record is authoritative only after the metadata Raft command commits.
 type Record struct {
-	ID           string   `json:"txnId"`
-	Hash         string   `json:"requestHash"`
-	Participants []uint64 `json:"participants"`
-	Acknowledged []uint64 `json:"acknowledged"`
-	Start        uint64   `json:"startTimestamp"`
-	Commit       uint64   `json:"commitTimestamp"`
-	Status       string   `json:"status"`
-	OwnerToken   string   `json:"ownerToken,omitempty"`
-	LeaseExpires uint64   `json:"leaseExpiresAtTick,omitempty"`
+	ID                string         `json:"txnId"`
+	Hash              string         `json:"requestHash"`
+	Participants      []uint64       `json:"participants"`
+	Acknowledged      []uint64       `json:"acknowledged"`
+	Start             uint64         `json:"startTimestamp"`
+	Commit            uint64         `json:"commitTimestamp"`
+	Status            string         `json:"status"`
+	OwnerToken        string         `json:"ownerToken,omitempty"`
+	LeaseExpires      uint64         `json:"leaseExpiresAtTick,omitempty"`
+	ParticipantRanges []RangeBinding `json:"participantRanges,omitempty"`
 }
 
 // LeasedJournal extends the baseline contract without silently upgrading legacy
@@ -52,13 +53,25 @@ type Participant interface {
 }
 
 type Coordinator struct {
-	Journal       Journal
-	Participant   Participant
-	OwnerToken    string        // opt-in; unique to this coordinator process incarnation
-	RenewInterval time.Duration // zero = five seconds; configure before use
+	Journal           Journal
+	Participant       Participant
+	OwnerToken        string         // opt-in; unique to this coordinator process incarnation
+	RenewInterval     time.Duration  // zero = five seconds; configure before use
+	ParticipantRanges []RangeBinding // optional immutable descriptors bound at Begin
 }
 
 func (c *Coordinator) Begin(ctx context.Context, id string, ids []uint64, hash string) (Record, error) {
+	if len(c.ParticipantRanges) > 0 {
+		j, ok := c.Journal.(RoutedJournal)
+		if !ok {
+			return Record{}, fmt.Errorf("journal does not support topology bindings")
+		}
+		r, err := j.BeginRouted(ctx, id, ids, hash, c.OwnerToken, c.ParticipantRanges)
+		if err == nil && r.Status == "PENDING" && r.OwnerToken != c.OwnerToken {
+			err = ErrOwnerBusy
+		}
+		return r, err
+	}
 	if c.OwnerToken == "" {
 		return c.Journal.Begin(ctx, id, ids, hash)
 	}
@@ -143,7 +156,7 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 			}
 			return actual, errors.Join(err, queryErr)
 		}
-		if renewed.Start != original.Start || renewed.Hash != original.Hash || !sameParticipants(renewed.Participants, original.Participants) {
+		if renewed.Start != original.Start || renewed.Hash != original.Hash || !sameParticipants(renewed.Participants, original.Participants) || !SameRangeBindings(renewed.ParticipantRanges, original.ParticipantRanges) {
 			return Record{}, fmt.Errorf("renewal changed immutable transaction fields")
 		}
 		record = renewed
