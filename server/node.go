@@ -75,6 +75,7 @@ type applyResult struct {
 	value []byte
 	found bool
 	index uint64
+	err   error
 }
 
 func NewNode(cfg Config) (*Node, error) {
@@ -224,7 +225,11 @@ func (n *Node) applyLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case a := <-n.applied:
-			value, found := n.sm.Apply(a.RangeID, a.Index, a.Command)
+			var value []byte
+			var found bool
+			if a.Command.Op != "txn" {
+				value, found = n.sm.Apply(a.RangeID, a.Index, a.Command)
+			}
 			n.amu.Lock()
 			n.appliedIndex[a.RangeID] = a.Index
 			n.amu.Unlock()
@@ -236,7 +241,7 @@ func (n *Node) applyLoop(ctx context.Context) {
 			delete(n.pending, a.Command.ReqID)
 			n.pmu.Unlock()
 			if ok {
-				ch <- applyResult{value: value, found: found, index: a.Index}
+				ch <- applyResult{value: value, found: found, index: a.Index, err: a.Err}
 			}
 		}
 	}
@@ -280,7 +285,7 @@ func (n *Node) propose(ctx context.Context, cmd multiraft.Command) (applyResult,
 	}
 	select {
 	case res := <-ch:
-		return res, g, nil
+		return res, g, res.err
 	case <-ctx.Done():
 		return applyResult{}, g, ctx.Err()
 	}

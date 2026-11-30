@@ -9,6 +9,8 @@ type Command struct {
 	Op    string `json:"op"`
 	Key   string `json:"key"`
 	Value []byte `json:"value,omitempty"`
+	// Transaction carries an internal participant operation when Op is "txn".
+	Transaction *TransactionCommand `json:"transaction,omitempty"`
 	// ReqID lets the proposing node match a committed entry back to the
 	// waiting client request. It is opaque to the state machine.
 	ReqID string `json:"req_id,omitempty"`

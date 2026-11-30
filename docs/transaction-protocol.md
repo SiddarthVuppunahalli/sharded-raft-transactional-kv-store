@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Metadata now journals transactions through its existing Raft log and synchronous SQLite state machine. Go code supplies a deterministic per-range MVCC state machine, low-level coordinator protocol, recovery of terminal decisions and HTTP journal adapter. These Go components are not yet connected to Pebble, range Raft or the public gRPC transaction handler. This is not yet a working distributed transaction service.
+Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go code supplies a deterministic per-range MVCC state machine, low-level coordinator protocol, recovery of terminal decisions and HTTP journal adapter. Internal participant commands are now dispatched through range Raft to synced Pebble checkpoints. Public gRPC transaction handling, snapshot read barriers and ordinary-write integration remain open. This is not yet a working distributed transaction service.
 
 ## Internal metadata API
 
@@ -33,7 +33,11 @@ PENDING records are deliberately not automatically aborted: recovery may race an
 
 `transactions.State` implements committed versions, tombstones, intents, conflict checks, immutable outcomes and serialization. Its caller must serialize commands through Raft and atomically persist the changed state and applied index in Pebble. Serialization alone does not provide durability. A rejected prepare is a transaction result, not a fatal Raft-loop failure.
 
-`PebbleStorage.ApplyTransaction` now provides that atomic storage foundation using a synced checkpoint containing both the MVCC state and participant applied index. It returns transaction rejection separately from persistence/order errors, and checkpoints rejected commands too. It refuses non-increasing indexes; it does not replay a cached vote. `LoadTransactionState` returns an independent copy for recovery. These methods are not wired into `Group` yet: integration must unify the participant checkpoint with range apply progress, skip already applied entries on restart, and return each command's result at its ordered apply point. Existing ordinary writes still bypass MVCC. Full-state checkpoints are a correctness starting point, not an incremental storage or performance design. The new storage tests have not run because Pebble/Raft dependencies are unavailable in this session.
+`PebbleStorage.ApplyTransaction` provides a synced checkpoint containing both the MVCC state and participant applied index. It returns transaction rejection separately from persistence/order errors, and checkpoints rejected commands too. It refuses non-increasing indexes; it does not replay a cached vote. `LoadTransactionState` returns an independent copy for recovery. `Group` dispatches internal `txn` commands to this store before emitting `Applied`, carrying the deterministic rejection in `Applied.Err`. It validates every write/compare key against the participant range and refuses participant proposals backed only by memory storage.
+
+On restart, Raft's `Applied` floor is the last durable participant checkpoint. All earlier ordinary commands were already persisted sequentially by the same loop. Later ordinary commands may replay using their existing idempotent put/delete semantics; participant commands below the checkpoint never replay. This is a participant checkpoint floor, not a durable applied index for every ordinary entry. A future unified state machine must preserve these ordering guarantees. Raft entries are synced before HardState, then outbound messages and application. Peer transport failures report unreachable peers rather than terminate the range loop.
+
+Existing ordinary writes still bypass MVCC. Full-state checkpoints are a correctness starting point, not an incremental storage or performance design. Participant completion decisions must come from the metadata journal; this internal command layer does not authenticate them. Public RPC routing, metadata validation and snapshot read resolution remain required before exposing transactions.
 
 Snapshot reads need a quorum barrier and resolution of relevant intents through metadata. Read results must be captured at their ordered apply point. Single-key writes must use the same conflict/timestamp rules. Otherwise ordinary PUTs can violate transaction snapshots. Both HTTP and gRPC paths need this integration.
 

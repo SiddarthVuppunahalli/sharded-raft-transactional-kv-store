@@ -15,9 +15,9 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 ## Small implementation steps
 
 1. [x] Replicated transaction journal: begin, immutable decision, query, outstanding delivery list, acknowledgments; restart, fencing and real metadata leader-failure tests.
-2. [x] Deterministic MVCC state machine: versions, tombstones, intents, first-committer-wins validation, idempotent terminal transitions; deterministic tests. Not yet persisted through Pebble/Raft.
+2. [x] Deterministic MVCC state machine: versions, tombstones, intents, first-committer-wins validation, idempotent terminal transitions; deterministic tests.
 3. [ ] Pebble atomic batches and Raft participant integration; snapshot read barriers; tests with restart.
-   - Storage foundation added: `PebbleStorage.ApplyTransaction` syncs MVCC state and its participant applied index in one checkpoint, including rejected commands. Restart, abort fencing and corruption tests are written but blocked by unavailable Pebble/Raft dependencies. Raft dispatch and read barriers remain open.
+   - `PebbleStorage.ApplyTransaction` syncs MVCC state and its participant applied index in one checkpoint, including rejected commands. Internal participant dispatch through range Raft, checkpoint restart floors and deterministic rejection results are implemented. Snapshot read barriers and the public participant RPC adapter remain open.
 4. [ ] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, retries and recovery; register gRPC APIs.
 5. [ ] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
 6. [ ] Docker services and persistent volumes; three metadata replicas; health/readiness and recovery lifecycle.
@@ -30,10 +30,12 @@ Run metadata unit and real multi-replica tests. Run Go state-machine tests, then
 
 ## Checkpoint
 
-Metadata journal tests and the real three-replica leader-failure test pass. Go MVCC/protocol tests pass. Compose configuration validates. Low-level coordinator, terminal replay and HTTP journal adapter are implemented. Integration with public APIs and durable range participants remains open. Pending coordinator recovery requires a metadata-enforced ownership/lease design; no automatic timeout abort is claimed.
+The user validated checkpoint `c6d263f` locally: `go test ./transactions ./multiraft` passed, and all eight metadata tests passed, including the real three-replica leader-failure test. Compose configuration validates. Low-level coordinator, terminal replay and HTTP journal adapter are implemented. Internal durable range participants are now connected to Raft; public APIs remain open. Pending coordinator recovery requires a metadata-enforced ownership/lease design; no automatic timeout abort is claimed.
 
 ## Environment
 
-Latest access check: the current branch is `siddarth/distributed-transactions`, but a temporary write probe inside `.git` returned access denied. Docker CLI is installed; `docker version` returned access denied opening the Docker Desktop Linux engine pipe. Session policy disables elevated sandbox approval, so these checks cannot be retried with elevated permissions here. Go transaction tests pass; Pebble/Raft dependencies are not cached and downloads are restricted. Do not report participant or cluster validation until these blockers are resolved.
+The branch is `siddarth/distributed-transactions`. Git metadata and the Docker engine pipe remain inaccessible to the assistant; commits and Docker validation use the user's terminal. Session policy disables elevated sandbox approval. The user's dependency downloads made cached Go dependencies available to the assistant, so offline Go checks now run. HTTP/socket tests remain restricted in the assistant session; the user's successful metadata run supersedes the earlier sandbox-only failures.
 
-Latest metadata rerun: six journal unit tests passed. The HTTP contract test failed with socket access denied (`WinError 10013`); the three-replica test failed to elect a leader in this restricted session. Earlier successful cluster results above describe the previous checkpoint, not this rerun. New storage files are formatted and `git diff --check` passes, but the storage tests remain unexecuted. The checkpoint commit script includes a separate storage commit for use once Git writes are available; no commits were made in this session.
+The initial five logical commits were created by the user through `scripts/commit-transaction-checkpoint.ps1`. Further integration changes require their own commit after validation; do not rerun that initial checkpoint script for later work. New tests cover participant prepare/commit restarts, conflict rejection without stopping Raft, abort fencing, range validation and three-replica durable replication. Docker bank/chaos validation is still outstanding.
+
+Validation of the new Raft integration: `go test ./transactions ./multiraft -timeout=90s` passed in the assistant session, including existing crash recovery and all new participant tests. `git diff --check` passed. The server tests compiled but failed to elect leaders under socket restrictions; the broader network-dependent run was stopped. `go test -race ./transactions ./multiraft` could not start because CGO is disabled. Run the full Go suite from the user's terminal before committing this integration; race and Docker gates remain outstanding.

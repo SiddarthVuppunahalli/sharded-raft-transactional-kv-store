@@ -24,7 +24,7 @@ type TransactionCommand struct {
 // a transaction rejection (including conflicts); the second is a storage or
 // ordering failure. A rejection must not stop the Raft apply loop. State and the
 // applied index are synced in one batch before a successful vote can be returned.
-// This entry point is not yet connected to Group's Raft command dispatch.
+// Group dispatches internal txn commands here before emitting Applied.
 func (s *PebbleStorage) ApplyTransaction(index uint64, command TransactionCommand) (error, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -64,8 +64,8 @@ func (s *PebbleStorage) ApplyTransaction(index uint64, command TransactionComman
 }
 
 // LoadTransactionState returns an independent state copy and its durable applied
-// index. The future Raft integration must resume after this checkpoint rather
-// than reapply older commands or turn rejected prepares into successful votes.
+// index. Group resumes after this checkpoint rather than reapplying older
+// commands or turning rejected prepares into successful votes.
 func (s *PebbleStorage) LoadTransactionState() (*transactions.State, uint64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

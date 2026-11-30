@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
+
 	"go.etcd.io/raft/v3"
 	"go.etcd.io/raft/v3/raftpb"
 )
@@ -66,6 +68,8 @@ type Applied struct {
 	Index   uint64
 	Term    uint64
 	Command Command
+	// Err is a deterministic transaction rejection, not a Raft/storage failure.
+	Err error
 }
 
 // Group owns exactly one Raft state machine and therefore one independent log
@@ -118,6 +122,18 @@ func NewGroup(config GroupConfig) (*Group, error) {
 		MaxUncommittedEntriesSize: 1 << 20,
 		CheckQuorum:               true,
 		PreVote:                   true,
+	}
+	if persistent, ok := config.Storage.(interface {
+		LoadTransactionState() (*transactions.State, uint64, error)
+	}); ok {
+		_, checkpoint, err := persistent.LoadTransactionState()
+		if err != nil {
+			return nil, fmt.Errorf("load range %d participant checkpoint: %w", config.Descriptor.ID, err)
+		}
+		// Everything before this participant command was already applied by
+		// the same ordered loop. Ordinary commands after it may safely replay;
+		// participant commands must never replay over their own terminal state.
+		raftConfig.Applied = checkpoint
 	}
 
 	var node raft.Node
@@ -191,6 +207,36 @@ func (g *Group) Get(key string) ([]byte, bool, error) {
 }
 
 func (g *Group) Propose(ctx context.Context, command Command) error {
+	if command.Op == "txn" {
+		if command.Transaction == nil {
+			return fmt.Errorf("transaction payload is required")
+		}
+		if _, ok := g.storage.(interface {
+			ApplyTransaction(uint64, TransactionCommand) (error, error)
+		}); !ok {
+			return fmt.Errorf("range %d requires durable participant storage", g.descriptor.ID)
+		}
+		if in := command.Transaction.Intent; in != nil {
+			for _, w := range in.Writes {
+				if !g.descriptor.Contains(w.Key) {
+					return fmt.Errorf("write key %q is outside range %d", w.Key, g.descriptor.ID)
+				}
+			}
+			for _, c := range in.Compares {
+				if !g.descriptor.Contains(c.Key) {
+					return fmt.Errorf("compare key %q is outside range %d", c.Key, g.descriptor.ID)
+				}
+			}
+		}
+		data, err := marshalCommand(command)
+		if err != nil {
+			return err
+		}
+		return g.node.Propose(ctx, data)
+	}
+	if command.Transaction != nil {
+		return fmt.Errorf("transaction payload requires txn operation")
+	}
 	if command.Key == "" {
 		return fmt.Errorf("command key must not be empty")
 	}
@@ -232,18 +278,6 @@ func (g *Group) Run(ctx context.Context) error {
 }
 
 func (g *Group) handleReady(ctx context.Context, ready raft.Ready) error {
-	// HardState is part of the durable Raft state. raft.Storage exposes the
-	// log-reading API, while concrete stores such as MemoryStorage and the
-	// Pebble-backed store can also persist HardState through this hook.
-	if !raft.IsEmptyHardState(ready.HardState) {
-		if persistent, ok := g.storage.(interface {
-			SetHardState(raftpb.HardState) error
-		}); ok {
-			if err := persistent.SetHardState(ready.HardState); err != nil {
-				return fmt.Errorf("persist range %d hard state: %w", g.descriptor.ID, err)
-			}
-		}
-	}
 	if len(ready.Entries) > 0 {
 		persistent, ok := g.storage.(interface {
 			Append([]raftpb.Entry) error
@@ -255,10 +289,27 @@ func (g *Group) handleReady(ctx context.Context, ready raft.Ready) error {
 			return fmt.Errorf("append range %d raft log: %w", g.descriptor.ID, err)
 		}
 	}
+	// Persist entries before HardState: a crash must not leave a durable commit
+	// index referencing entries that never reached disk. Both precede messages
+	// and application, so a participant vote cannot outrun its durable Raft log.
+	if !raft.IsEmptyHardState(ready.HardState) {
+		if persistent, ok := g.storage.(interface {
+			SetHardState(raftpb.HardState) error
+		}); ok {
+			if err := persistent.SetHardState(ready.HardState); err != nil {
+				return fmt.Errorf("persist range %d hard state: %w", g.descriptor.ID, err)
+			}
+		}
+	}
 	if g.transport != nil {
 		for _, message := range ready.Messages {
 			if err := g.transport.Send(ctx, message); err != nil {
-				return fmt.Errorf("send range %d raft message: %w", g.descriptor.ID, err)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				// An unavailable peer is a normal crash/partition condition.
+				// Keep processing local persistence and the surviving quorum.
+				g.node.ReportUnreachable(message.To)
 			}
 		}
 	}
@@ -270,13 +321,26 @@ func (g *Group) handleReady(ctx context.Context, ready raft.Ready) error {
 		if err != nil {
 			return fmt.Errorf("decode committed command at index %d: %w", entry.Index, err)
 		}
-		if stateMachine, ok := g.storage.(interface{ Apply(Command) error }); ok {
+		var result error
+		if command.Op == "txn" {
+			participant, ok := g.storage.(interface {
+				ApplyTransaction(uint64, TransactionCommand) (error, error)
+			})
+			if !ok || command.Transaction == nil {
+				return fmt.Errorf("range %d cannot apply participant command", g.descriptor.ID)
+			}
+			var err error
+			result, err = participant.ApplyTransaction(entry.Index, *command.Transaction)
+			if err != nil {
+				return fmt.Errorf("persist range %d participant at index %d: %w", g.descriptor.ID, entry.Index, err)
+			}
+		} else if stateMachine, ok := g.storage.(interface{ Apply(Command) error }); ok {
 			if err := stateMachine.Apply(command); err != nil {
 				return fmt.Errorf("apply range %d command at index %d: %w", g.descriptor.ID, entry.Index, err)
 			}
 		}
 		select {
-		case g.applied <- Applied{RangeID: g.descriptor.ID, Index: entry.Index, Term: entry.Term, Command: command}:
+		case g.applied <- Applied{RangeID: g.descriptor.ID, Index: entry.Index, Term: entry.Term, Command: command, Err: result}:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
