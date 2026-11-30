@@ -213,6 +213,23 @@ func (c *Client) Get(ctx context.Context, key []byte) (value []byte, found bool,
 		if err != nil {
 			return err
 		}
+		if routing := resp.RoutingError; routing != nil {
+			// Transaction-mode followers return routing errors in the response
+			// envelope. They do not establish that the key is absent. Retry only
+			// configured peers, retaining any known leader hint for future reads.
+			c.mu.Lock()
+			if _, known := c.peers[routing.LeaderHintNodeId]; known {
+				for _, r := range c.ranges {
+					d := r.Range
+					if bytes.Compare(key, d.StartKey) >= 0 && (len(d.EndKey) == 0 || bytes.Compare(key, d.EndKey) < 0) {
+						r.LeaderNodeId = routing.LeaderHintNodeId
+						break
+					}
+				}
+			}
+			c.mu.Unlock()
+			return status.Errorf(codes.Unavailable, "range routing: %s", routing.Code)
+		}
 		value, found = resp.Value, resp.Found
 		return nil
 	})
