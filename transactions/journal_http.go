@@ -1,15 +1,10 @@
 package transactions
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"strings"
-	"time"
 )
 
 // HTTPJournal uses the metadata leader-forwarding API. Callers supply deadlines;
@@ -20,55 +15,70 @@ type HTTPJournal struct {
 }
 
 func (j *HTTPJournal) request(ctx context.Context, path string, body any, out any) error {
-	method := "GET"
-	var data io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		data = bytes.NewReader(encoded)
-		method = "POST"
-	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(j.BaseURL, "/")+"/internal/transactions"+path, data)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := j.Client
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	response, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("metadata transaction API returned %d", response.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(out)
+	return metadataRequest(ctx, j.Client, j.BaseURL, "/internal/transactions"+path, body, out)
 }
 func (j *HTTPJournal) Begin(ctx context.Context, id string, ids []uint64, hash string) (r Record, err error) {
 	err = j.request(ctx, "/begin", map[string]any{"txnId": id, "participants": ids, "requestHash": hash}, &r)
+	if err == nil {
+		err = validateRecord(r)
+		if err == nil && (r.ID != id || r.Hash != hash || !sameParticipants(r.Participants, ids)) {
+			err = fmt.Errorf("begin response does not match request")
+		}
+	}
 	return
 }
 func (j *HTTPJournal) Decide(ctx context.Context, id, status string) (r Record, err error) {
 	err = j.request(ctx, "/decide", map[string]any{"txnId": id, "status": status}, &r)
+	if err == nil {
+		err = validateRecord(r)
+		if err == nil && (r.ID != id || r.Status != status) {
+			err = fmt.Errorf("decision response does not match request")
+		}
+	}
 	return
 }
 func (j *HTTPJournal) Get(ctx context.Context, id string) (r Record, err error) {
 	err = j.request(ctx, "/status?txnId="+url.QueryEscape(id), nil, &r)
+	if err == nil {
+		err = validateRecord(r)
+		if err == nil && r.ID != id {
+			err = fmt.Errorf("status response has the wrong transaction ID")
+		}
+	}
 	return
 }
 func (j *HTTPJournal) Outstanding(ctx context.Context) ([]Record, error) {
 	var out struct {
-		Transactions []Record `json:"transactions"`
+		Transactions *[]Record `json:"transactions"`
 	}
 	err := j.request(ctx, "", nil, &out)
-	return out.Transactions, err
+	if err == nil && out.Transactions == nil {
+		err = fmt.Errorf("outstanding response is missing transactions array")
+	}
+	if err == nil {
+		for _, r := range *out.Transactions {
+			if err = validateRecord(r); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	return *out.Transactions, nil
 }
 func (j *HTTPJournal) Ack(ctx context.Context, id string, rid uint64) error {
 	var out Record
-	return j.request(ctx, "/ack", map[string]any{"txnId": id, "rangeId": rid}, &out)
+	if err := j.request(ctx, "/ack", map[string]any{"txnId": id, "rangeId": rid}, &out); err != nil {
+		return err
+	}
+	if err := validateRecord(out); err != nil {
+		return err
+	}
+	for _, ack := range out.Acknowledged {
+		if ack == rid && out.ID == id && out.Status != "PENDING" {
+			return nil
+		}
+	}
+	return fmt.Errorf("ack response did not acknowledge the requested participant")
 }
