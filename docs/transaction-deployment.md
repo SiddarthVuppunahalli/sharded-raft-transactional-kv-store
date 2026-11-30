@@ -42,6 +42,13 @@ can also be used without a preferred URL. All URLs must serve the same metadata
 Raft cluster and preserve its quorum-read and immutable-decision guarantees.
 Each base can include a reverse-proxy path such as `/be`.
 
+The overlay also enables `KV_TXN_RECOVERY=true` / `--transaction-recovery` for
+new owned transactions. Upgrade/rebuild all metadata replicas to support
+`transaction-recovery.md` before enabling this flag against another deployment.
+Metadata journals lease-expiry aborts through Raft; the Go worker delivers and
+acknowledges them. Legacy PENDING records are not migrated or auto-aborted.
+The flag defaults to false outside the overlay for baseline API compatibility.
+
 The overlay supplies all three metadata URLs. The client remembers a successful
 endpoint and tries each replica once on transport failures or HTTP 502/503/504,
 with a two-second attempt limit and a share of the caller's remaining deadline.
@@ -81,8 +88,11 @@ Sources:
 
 Extend the passing cross-range bank, crash, partition and restart smoke cases
 with exhaustive crash windows and consistent backup restoration. Complete
-abandoned-coordinator takeover and topology fencing before claiming those
-availability cases. Confirm private access, backups and budget.
+topology fencing before claiming transaction safety during splits/moves.
+Owned abandonment recovery passed its Docker owner-process-loss gate for
+0/1/2 prepared ranges, explicit aborts/acks, late-operation fencing and new
+cross-range writes. Confirm private access,
+backups and budget.
 
 The user successfully built and started this overlay. The first Docker bank run
 reported `correctness: OK`, 15 audits, zero violations and zero request errors
@@ -94,6 +104,6 @@ restart persistence. The metadata-peer crash produced four transient request
 errors while audits found zero balance violations. These are bounded smoke
 results. A later run passed front-endpoint failover and both restart persistence
 checks after fixing metadata Raft's wait for a dead minority. Exhaustive crash
-windows, backup restoration and abandoned-owner takeover remain outstanding.
+windows, backup restoration, topology fencing and race checks remain outstanding.
 See `transactions-plan.md`
 for the detailed results; local runners and raw logs are Git-ignored.

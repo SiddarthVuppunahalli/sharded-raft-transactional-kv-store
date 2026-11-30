@@ -3,6 +3,7 @@ package transactions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -86,5 +87,45 @@ func TestJournalHTTPUnknownDecisionIsAnError(t *testing.T) {
 	j := HTTPJournal{BaseURL: "https://metadata.test", Client: &http.Client{Transport: metadataTransport(func(*http.Request) (*http.Response, error) { return metadataResponse(200, `{}`), nil })}}
 	if _, err := j.Get(context.Background(), "t"); err == nil {
 		t.Fatal("empty success response accepted as a journal record")
+	}
+}
+
+func TestOwnedJournalRejectsMissingOrMalformedLeaseSupport(t *testing.T) {
+	for _, lease := range []string{``, `,"ownerToken":"owner"`, `,"leaseExpiresAtTick":30`, `,"ownerToken":"owner","leaseExpiresAtTick":0`} {
+		j := &HTTPJournal{BaseURL: "https://metadata.test/be", Client: &http.Client{Transport: metadataTransport(func(*http.Request) (*http.Response, error) {
+			return metadataResponse(200, `{"txnId":"id","requestHash":"`+strings.Repeat("a", 64)+`","participants":[1],"acknowledged":[],"startTimestamp":1,"commitTimestamp":0,"status":"PENDING"`+lease+`}`), nil
+		})}}
+		if _, err := j.BeginOwned(context.Background(), "id", []uint64{1}, strings.Repeat("a", 64), "owner"); err == nil {
+			t.Fatalf("lease support silently ignored: %s", lease)
+		}
+	}
+}
+
+func TestOwnedJournalPreservesProxyPathsAndTokens(t *testing.T) {
+	var paths []string
+	j := &HTTPJournal{BaseURL: "https://metadata.test/be", Client: &http.Client{Transport: metadataTransport(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		data, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(data), `"ownerToken":"owner"`) || !strings.Contains(string(data), `"txnId":"id"`) {
+			t.Fatalf("lost ownership: %s", data)
+		}
+		status, commit := "PENDING", uint64(0)
+		if strings.HasSuffix(r.URL.Path, "decide") {
+			status, commit = "COMMITTED", 2
+		}
+		raw := fmt.Sprintf(`{"txnId":"id","requestHash":"%s","participants":[1],"acknowledged":[],"startTimestamp":1,"commitTimestamp":%d,"status":"%s","ownerToken":"owner","leaseExpiresAtTick":30}`, strings.Repeat("a", 64), commit, status)
+		return metadataResponse(200, raw), nil
+	})}}
+	if _, err := j.BeginOwned(context.Background(), "id", []uint64{1}, strings.Repeat("a", 64), "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.Renew(context.Background(), "id", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.DecideOwned(context.Background(), "id", "COMMITTED", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(paths, ",") != "/be/internal/transactions/begin,/be/internal/transactions/renew,/be/internal/transactions/decide" {
+		t.Fatal(paths)
 	}
 }

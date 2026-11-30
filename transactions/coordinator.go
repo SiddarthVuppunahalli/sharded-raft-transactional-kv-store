@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 )
 
 // Record is authoritative only after the metadata Raft command commits.
@@ -20,7 +21,20 @@ type Record struct {
 	Start        uint64   `json:"startTimestamp"`
 	Commit       uint64   `json:"commitTimestamp"`
 	Status       string   `json:"status"`
+	OwnerToken   string   `json:"ownerToken,omitempty"`
+	LeaseExpires uint64   `json:"leaseExpiresAtTick,omitempty"`
 }
+
+// LeasedJournal extends the baseline contract without silently upgrading legacy
+// PENDING records. Metadata alone advances lease ticks and journals expiry aborts.
+type LeasedJournal interface {
+	Journal
+	BeginOwned(context.Context, string, []uint64, string, string) (Record, error)
+	DecideOwned(context.Context, string, string, string) (Record, error)
+	Renew(context.Context, string, string) (Record, error)
+}
+
+var ErrOwnerBusy = errors.New("transaction is pending under another coordinator owner")
 
 type Journal interface {
 	Begin(context.Context, string, []uint64, string) (Record, error)
@@ -38,8 +52,25 @@ type Participant interface {
 }
 
 type Coordinator struct {
-	Journal     Journal
-	Participant Participant
+	Journal       Journal
+	Participant   Participant
+	OwnerToken    string        // opt-in; unique to this coordinator process incarnation
+	RenewInterval time.Duration // zero = five seconds; configure before use
+}
+
+func (c *Coordinator) Begin(ctx context.Context, id string, ids []uint64, hash string) (Record, error) {
+	if c.OwnerToken == "" {
+		return c.Journal.Begin(ctx, id, ids, hash)
+	}
+	j, ok := c.Journal.(LeasedJournal)
+	if !ok {
+		return Record{}, fmt.Errorf("journal does not support coordinator leases")
+	}
+	r, err := j.BeginOwned(ctx, id, ids, hash, c.OwnerToken)
+	if err == nil && r.Status == "PENDING" && r.OwnerToken != c.OwnerToken {
+		err = ErrOwnerBusy
+	}
+	return r, err
 }
 
 // Commit journals the full participant set before sending any prepare. Every
@@ -70,7 +101,7 @@ func (c *Coordinator) Commit(ctx context.Context, id string, requests map[uint64
 		return Record{}, err
 	}
 	sum := sha256.Sum256(wire)
-	record, err := c.Journal.Begin(ctx, id, ids, hex.EncodeToString(sum[:]))
+	record, err := c.Begin(ctx, id, ids, hex.EncodeToString(sum[:]))
 	if err != nil {
 		return Record{}, err
 	}
@@ -90,6 +121,38 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 	if record.Status != "PENDING" {
 		return record, c.deliver(ctx, record)
 	}
+	workCtx := ctx
+	stop := func() {}
+	var leased LeasedJournal
+	if record.OwnerToken != "" || c.OwnerToken != "" {
+		if record.OwnerToken == "" || record.OwnerToken != c.OwnerToken {
+			return record, ErrOwnerBusy
+		}
+		var ok bool
+		leased, ok = c.Journal.(LeasedJournal)
+		if !ok {
+			return record, fmt.Errorf("journal does not support coordinator leases")
+		}
+		// Refresh ownership before preparing; the Begin reply may predate expiry.
+		original := record
+		renewed, err := leased.Renew(ctx, record.ID, c.OwnerToken)
+		if err != nil {
+			actual, queryErr := c.Journal.Get(ctx, original.ID)
+			if queryErr == nil && actual.Status != "PENDING" {
+				return actual, c.deliver(ctx, actual)
+			}
+			return actual, errors.Join(err, queryErr)
+		}
+		if renewed.Start != original.Start || renewed.Hash != original.Hash || !sameParticipants(renewed.Participants, original.Participants) {
+			return Record{}, fmt.Errorf("renewal changed immutable transaction fields")
+		}
+		record = renewed
+		if record.Status != "PENDING" {
+			return record, c.deliver(ctx, record)
+		}
+		workCtx, stop = c.maintainLease(ctx, leased, record.ID)
+		defer stop()
+	}
 	decision := "COMMITTED"
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -100,7 +163,7 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 			defer wg.Done()
 			in := requests[rid]
 			in.ID, in.Start = record.ID, record.Start
-			if err := c.Participant.Prepare(ctx, rid, in); err != nil {
+			if err := c.Participant.Prepare(workCtx, rid, in); err != nil {
 				mu.Lock()
 				decision = "ABORTED"
 				mu.Unlock()
@@ -109,7 +172,17 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 	}
 	wg.Wait()
 	id := record.ID
-	record, err := c.Journal.Decide(ctx, id, decision)
+	var err error
+	if workCtx.Err() != nil && ctx.Err() == nil {
+		// Renewal uncertainty stops new work. Only a journal query can establish
+		// whether metadata has already expired/decided this transaction.
+		err = fmt.Errorf("coordinator lease renewal stopped; decision unresolved")
+	} else if leased != nil {
+		record, err = leased.DecideOwned(workCtx, id, decision, c.OwnerToken)
+	} else {
+		record, err = c.Journal.Decide(ctx, id, decision)
+	}
+	stop()
 	if err != nil {
 		record, err = c.Journal.Get(ctx, id)
 		if err != nil {
@@ -120,6 +193,35 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 		}
 	}
 	return record, c.deliver(ctx, record)
+}
+
+func (c *Coordinator) maintainLease(ctx context.Context, journal LeasedJournal, id string) (context.Context, func()) {
+	work, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	interval := c.RenewInterval
+	if interval <= 0 {
+		interval = 5 * time.Second
+	}
+	go func() {
+		defer close(done)
+		timer := time.NewTicker(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-work.Done():
+				return
+			case <-timer.C:
+				attempt, finish := context.WithTimeout(work, 2*time.Second)
+				r, err := journal.Renew(attempt, id, c.OwnerToken)
+				finish()
+				if err != nil || r.Status != "PENDING" {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return work, func() { cancel(); <-done }
 }
 
 func (c *Coordinator) deliver(ctx context.Context, r Record) error {
@@ -146,9 +248,9 @@ func (c *Coordinator) deliver(ctx context.Context, r Record) error {
 	return errors.Join(failures...)
 }
 
-// Recover replays terminal decisions. Pending records are left alone because an
-// active coordinator may still be preparing. An ownership/lease protocol is
-// required before automatically aborting abandoned pending transactions.
+// Recover replays terminal decisions, including metadata-journaled lease-expiry
+// aborts. PENDING records remain untouched: only metadata's committed tick can
+// expire an owned transaction; a local timeout/unknown outcome is never an abort.
 func (c *Coordinator) Recover(ctx context.Context) error {
 	records, err := c.Journal.Outstanding(ctx)
 	if err != nil {

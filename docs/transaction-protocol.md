@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go supplies durable MVCC participants, ordered snapshot reads, public gRPC transactions, and terminal-decision recovery. Enable the new API with `KV_TRANSACTIONS=true` / `--transactions`, persistent data and metadata URLs. Both HTTP and gRPC single-key operations use MVCC in this mode. End-to-end tests exercise the API through in-memory gRPC with real Raft/Pebble and a metadata HTTP contract fixture. Docker bank, leader-crash, partition, metadata endpoint failover and restart persistence smoke cases have passed; exhaustive crash windows, backup restoration and abandoned-PENDING takeover remain unfinished. The chosen external metadata contract is in `metadata-handoff.md`.
+Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go supplies durable MVCC participants, ordered snapshot reads, public gRPC transactions, and terminal-decision recovery. Enable the new API with `KV_TRANSACTIONS=true` / `--transactions`, persistent data and metadata URLs. Both HTTP and gRPC single-key operations use MVCC in this mode. End-to-end tests exercise the API through in-memory gRPC with real Raft/Pebble and a metadata HTTP contract fixture. Docker bank, leader-crash, partition, metadata endpoint failover and restart persistence smoke cases have passed. Optional owned-PENDING expiry-abort recovery also passed the Docker owner-process-loss probe; exhaustive public-coordinator crash windows and backup restoration remain unfinished. The chosen external metadata contract is in `metadata-handoff.md`.
 
 ## Internal metadata API
 
@@ -34,7 +34,14 @@ IDs are 1..128 characters. `requestHash` is lowercase SHA-256 of the normalized 
 5. Deliver the actual persisted decision to all participants. Acknowledge after durable completion.
 6. Replay terminal decisions to unacknowledged ranges after coordinator restart.
 
-PENDING records are deliberately not automatically aborted: recovery may race an active coordinator. An ownership/lease protocol enforced in metadata Raft is still required for abandoned pending transactions. The logical timestamp counter is not a wall-clock lease. Until this exists, a crash before a terminal decision can leave prepared transactions blocked.
+Legacy PENDING records are not automatically aborted. With `KV_TXN_RECOVERY=true`,
+new transactions carry a process owner token and a renewable lease measured by
+separate replicated metadata ticks. A committed expiry tick atomically journals
+ABORTED, fencing the original coordinator; recovery then delivers that explicit
+decision. Local timeouts never imply abort. See `transaction-recovery.md` for the
+API extension, compatibility boundary and test coverage. The MVCC timestamp
+counter does not measure lease time, and recovery does not transfer ownership
+to another coordinator that might commit.
 
 ## Remaining integration
 
@@ -62,7 +69,12 @@ Latest single-key reads allocate a metadata timestamp and pass through an ordere
 
 Writes are predefined, with the last operation winning for duplicate write keys; all GETs refer to the original pre-write snapshot. Prepare runs concurrently across ranges. Read-only ranges durably prepare empty intents; compare-only ranges lock/validate guards normally. Public Txn completes its 2PC decision/delivery before fetching GET results at the original start timestamp. This permits a retry to resume its own prepared writes without waiting on its PENDING decision. MVCC versions are retained so committed retries reproduce read results. ABORTED responses contain no GET results. A response lost during decision/delivery/result fetching has an unknown outcome until the same ID is retried or status queried.
 
-The node periodically replays terminal decisions to unacknowledged ranges. Multiple workers may do this safely using idempotent participant completion/acks. PENDING records are not auto-aborted. Explicit same-request retries can resume them, but no automatic owner/lease takeover exists for permanently abandoned requests.
+The node periodically replays terminal decisions to unacknowledged ranges.
+Multiple workers may do this safely using idempotent participant completion/acks.
+This includes expiry aborts journaled by metadata for owned transactions. Legacy
+PENDING records remain pending, and an owned request can only be resumed by the
+same process incarnation while its lease is live. Terminal retries can be served
+by any node. Automatic transfer of ownership to commit is not implemented.
 
 `KV_METADATA_URLS` configures alternate HTTP replicas of the same metadata Raft
 cluster. Timestamp/routing/journal requests and leadership reports share the last

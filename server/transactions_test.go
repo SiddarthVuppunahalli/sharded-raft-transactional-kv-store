@@ -32,6 +32,7 @@ import (
 type transactionMetadataFixture struct {
 	mu                    sync.Mutex
 	clock                 uint64
+	leaseTick             uint64
 	records               map[string]transactions.Record
 	loseDecision, failAck bool
 	failDecisionBefore    bool
@@ -68,6 +69,7 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 		Participants []uint64 `json:"participants"`
 		Status       string   `json:"status"`
 		RangeID      uint64   `json:"rangeId"`
+		OwnerToken   string   `json:"ownerToken"`
 	}
 	if req.Body != nil {
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -100,6 +102,16 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 		} else {
 			f.clock++
 			r = transactions.Record{ID: body.ID, Hash: body.Hash, Participants: body.Participants, Start: f.clock, Status: "PENDING", Acknowledged: []uint64{}}
+			if body.OwnerToken != "" {
+				r.OwnerToken, r.LeaseExpires = body.OwnerToken, f.leaseTick+30
+			}
+		}
+	case "/internal/transactions/renew":
+		if !exists || r.OwnerToken == "" || body.OwnerToken != r.OwnerToken {
+			return reply(400, map[string]string{"error": "owner fenced"})
+		}
+		if r.Status == "PENDING" {
+			r.LeaseExpires = f.leaseTick + 30
 		}
 	case "/internal/transactions/decide":
 		if f.failDecisionBefore {
@@ -113,6 +125,9 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 			return reply(400, map[string]string{"error": "immutable decision"})
 		}
 		if r.Status == "PENDING" {
+			if r.OwnerToken != "" && r.OwnerToken != body.OwnerToken {
+				return reply(400, map[string]string{"error": "owner fenced"})
+			}
 			r.Status = body.Status
 			if r.Status == "COMMITTED" {
 				f.clock++
@@ -145,6 +160,18 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 	}
 	f.records[r.ID] = r
 	return reply(200, r)
+}
+
+func (f *transactionMetadataFixture) advanceLeaseTicks(n uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.leaseTick += n
+	for id, r := range f.records {
+		if r.Status == "PENDING" && r.OwnerToken != "" && r.LeaseExpires <= f.leaseTick {
+			r.Status = "ABORTED"
+			f.records[id] = r
+		}
+	}
 }
 
 func startPublicTransactions(t *testing.T, options ...func(*Config)) (*Node, kvpb.KVClient, kvpb.TxnParticipantClient, *transactionMetadataFixture) {

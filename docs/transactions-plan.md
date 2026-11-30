@@ -19,11 +19,11 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 3. [x] Pebble atomic batches and internal Raft participant integration; snapshot read barriers; tests with restart.
    - Durable participant dispatch, checkpoint restart floors and deterministic rejection results are implemented. Ordered snapshot commands capture MVCC values/blocking intents at apply. Embedded Node participant methods, public participant RPCs and a metadata decision resolver are tested.
 4. [x] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, stable retry IDs and terminal recovery; register gRPC APIs.
-   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Automatic abandoned-PENDING takeover and topology fencing remain separate gaps.
+   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Owned PENDING expiry-abort recovery passed its Docker owner-process-loss gate. Topology fencing and precisely instrumented public-coordinator crashes remain open. Ownership transfer to commit is not implemented.
 5. [x] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
    - HTTP and gRPC paths use MVCC in transaction mode; read-only participants and partial cross-range commit resolution are tested. Legacy volume migration is not implemented; transaction mode rejects unversioned records.
 6. [x] Docker services and persistent volumes; three metadata replicas; observed startup/readiness and restart recovery.
-   - Six-container deployment, metadata endpoint failover and KV/metadata persistence checks passed. Abandoned-PENDING takeover remains incomplete.
+   - Six-container deployment, metadata endpoint failover, owned abandonment recovery and KV/metadata persistence checks passed.
 7. [ ] Cross-range bank test, concurrent conflict test, coordinator crash windows, participant crashes, partitions, and restored volumes.
 8. [ ] Cloud deployment recommendation and reproducible demo instructions.
 
@@ -209,3 +209,75 @@ abandoned-PENDING takeover, topology fencing, backup restoration, or the race
 gate. No live teammate endpoint was validated. Raw results and local runners
 remain ignored. The tested changes are ready for separate metadata-quorum and
 Go-client/deployment commits; Git writes remain blocked in the assistant session.
+
+## Owned PENDING recovery checkpoint
+
+After `fcce998`, an opt-in extension adds process-incarnation owner tokens,
+renewals and deterministic lease-expiry aborts. Metadata persists a lease clock
+separate from MVCC timestamps, granting 30 committed ticks on Begin/Renew. While
+owned PENDING records exist, its leader attempts one tick per second; applying
+expiry atomically records ABORTED through Raft. The old coordinator cannot commit
+after this decision. Go renews while preparing/deciding and cancels new work on
+renewal uncertainty. Existing recovery delivers explicit aborts and acks them.
+This is abort recovery, not transfer of ownership to commit unknown requests.
+
+`KV_TXN_RECOVERY` / `--transaction-recovery` defaults to false for compatibility
+with the teammate's baseline API; the local overlay enables it. Legacy PENDING
+records are not upgraded/expired, and completed legacy IDs remain retryable.
+The metadata extension and rollout rules are in `transaction-recovery.md` and
+`metadata-handoff.md`. No protobuf fields changed.
+
+Local validation covers metadata restart and leader change, renewal/expiry
+ordering, uncommitted ticks, late commit/prepare fencing, renewal cancellation,
+cross-range intent cleanup, new work on recovered keys and rejection of missing
+lease support. The ignored Docker runner adds `pending-owner-recovery`, which
+abandons independent helper processes after 0/1/2 durable prepares, waits for
+explicit aborts and acks, verifies invisible aborted writes and successful new
+writes, and preserves unrelated bank balances. This Docker case has now passed
+as recorded below. Scripts, binaries and raw results remain ignored. The full Go
+suite passed in the user's terminal. Race checks, precisely
+instrumented coordinator crash windows, backup restoration, topology fencing and
+live teammate integration retain their separate validation requirements.
+
+Checks completed for this checkpoint: 16 Python metadata transaction/Raft tests;
+`go test ./transactions ./multiraft -count=1 -timeout=90s`; the selected public,
+participant, embedded, client and metadata server tests; `go vet ./...`; Compose
+configuration; `git diff --check`; 13 ignored runner regressions; and compilation
+of the ignored owner-process probe. All passed in the assistant session. The
+full user-terminal Go suite and new Docker gate are requested together through
+the local runner; no new real Docker result or race-detector pass is claimed.
+
+The first user-terminal owned-recovery run passed all metadata tests, full Go
+tests/vet and image rebuild. The 0/1/2-prepare requests reached explicit ABORTED
+with both acknowledgments, and verification rejected late commits/prepares.
+However, its new-write readback failed. Investigation found `client.Get` treated
+transaction-mode routing-error envelopes as successful missing-key responses.
+A regression reproduced false absence against NOT_LEADER, NO_QUORUM and
+RANGE_NOT_FOUND before the fix. Get now retries configured peers, remembers known
+leader hints for cached ranges, and returns absence only from a successful KV
+response. A stale-hint regression and genuine-not-found check cover the boundary.
+The local runner also saves recovered records before verification so a later
+failure retains that evidence. This was not yet a passing Docker recovery gate;
+the remaining scenarios in that run were not executed.
+
+## Validated owned-abandonment checkpoint
+
+The subsequent November 30 run rebuilt the cluster and passed full
+`go test ./... -timeout=120s`, `go vet ./...`, and all four Docker cases:
+
+| Scenario | Observed result |
+|---|---|
+| Owner exits after 0/1/2 prepares | All three requests became ABORTED with commit timestamp 0, original owner/start/participant fields preserved and acknowledgments [1,2]. Late commit/prepare attempts were rejected. Aborted values stayed invisible, new cross-range writes/readbacks succeeded, and probe keys were deleted. Unrelated bank balances were unchanged. |
+| Front metadata container killed | 60 new fully acknowledged COMMITTED transactions with starts above post-fault barrier 3728 were observed before healing. These include read-only transactions. |
+| Bank during front failure | 163 completed transfer attempts including 71 aborts, 67 audits, 0 violations and 0 request errors. Final account total was 1000. |
+| All KV nodes restarted | All ten before/after balances matched exactly; total remained 1000. |
+| All metadata replicas restarted | The selected committed record/hash/participant set/acknowledgments were unchanged, balances were preserved, and timestamps increased from 4293 to 4306. |
+
+The unchanged metadata code had passed all 16 Python transaction/Raft tests in
+the preceding run. Client routing regressions, 13 ignored runner checks, Compose
+validation and `git diff --check` also passed. These are bounded prototype
+results: no exact public-coordinator hard-kill window, ownership transfer to
+commit, legacy PENDING migration, topology fencing, backup restoration, live
+teammate integration or race-detector pass is claimed. Scripts/binaries/raw
+results remain ignored; only production source, unit tests and documentation
+belong in the commits.

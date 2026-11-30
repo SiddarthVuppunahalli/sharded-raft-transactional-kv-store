@@ -97,11 +97,10 @@ Participants independently check the metadata decision before accepting public
 commit/abort RPCs. Read-only participants durably prepare empty intents so the
 same acknowledgment/recovery protocol applies to every range.
 
-PENDING recovery intentionally does not invent an abort: the original coordinator
-or an identical request retry may still be active. Metadata-enforced ownership /
-leases and takeover are a separate unfinished feature. Until then a crash before
-the decision can block prepared transactions. Keep range topology fixed during
-active transactions; split/move fencing is also not implemented yet.
+Legacy PENDING recovery does not invent an abort: the original coordinator or an
+identical request retry may still be active. The opt-in ownership/lease extension
+below adds metadata-journaled expiry aborts for new owned requests. Keep range
+topology fixed during active transactions; split/move fencing is not implemented.
 
 ## Router and deployment notes
 
@@ -133,3 +132,26 @@ through different replicas after a lost reply. Return HTTP 502/503/504 for
 temporary forwarding/quorum unavailability; 400/409 remain application errors,
 and 404 means an unknown transaction, never evidence of an abort. Each replica's
 base URL must expose the same API paths, including any `/be` reverse-proxy prefix.
+
+## Optional coordinator recovery extension
+
+The baseline API above remains usable with `KV_TXN_RECOVERY=false` (default).
+To enable automatic abandonment recovery, implement the protocol in
+`transaction-recovery.md` and then enable `KV_TXN_RECOVERY=true` on KV nodes:
+
+- Begin optionally accepts `ownerToken`; new owned records return `ownerToken`
+  and `leaseExpiresAtTick`. Retried Begin cannot steal ownership or renew it.
+- Decide requires the matching owner for a PENDING owned transaction.
+- Add POST `/internal/transactions/renew` with `{txnId, ownerToken}`, returning
+  the full record. Terminal records are returned unchanged; they never revive.
+- Persist a separate logical lease clock. Begin/Renew grant 30 ticks. The leader
+  attempts one Raft tick per second while owned PENDING requests exist. Applying
+  a tick atomically journals ABORTED for expired owned records. This is separate
+  from the MVCC timestamp counter and pauses without committed ticks/quorum.
+- Existing recovery then delivers those explicit aborts and records acks. Late
+  commits must fail. Legacy PENDING records are not automatically expired.
+
+The local prototype implements this extension; the Docker owner-process-loss
+probe passed for 0/1/2 prepares, late-operation fencing and successful new writes. It
+requires a follow-up to the earlier baseline teammate message. No ownership
+transfer to a replacement committing coordinator is part of this extension.

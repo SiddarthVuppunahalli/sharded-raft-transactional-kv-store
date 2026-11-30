@@ -31,6 +31,39 @@ func (j *HTTPJournal) Begin(ctx context.Context, id string, ids []uint64, hash s
 	}
 	return
 }
+
+func (j *HTTPJournal) BeginOwned(ctx context.Context, id string, ids []uint64, hash, owner string) (r Record, err error) {
+	err = j.request(ctx, "/begin", map[string]any{"txnId": id, "participants": ids, "requestHash": hash, "ownerToken": owner}, &r)
+	if err == nil {
+		err = validateRecord(r)
+		if err == nil && (owner == "" || r.ID != id || r.Hash != hash || !sameParticipants(r.Participants, ids) || (r.Status == "PENDING" && r.OwnerToken == "")) {
+			err = fmt.Errorf("begin response does not support or match the owned transaction")
+		}
+	}
+	return
+}
+
+func (j *HTTPJournal) DecideOwned(ctx context.Context, id, status, owner string) (r Record, err error) {
+	err = j.request(ctx, "/decide", map[string]any{"txnId": id, "status": status, "ownerToken": owner}, &r)
+	if err == nil {
+		err = validateRecord(r)
+		if err == nil && (owner == "" || r.ID != id || r.Status != status || r.OwnerToken != owner) {
+			err = fmt.Errorf("decision response does not match the owned transaction")
+		}
+	}
+	return
+}
+
+func (j *HTTPJournal) Renew(ctx context.Context, id, owner string) (r Record, err error) {
+	err = j.request(ctx, "/renew", map[string]any{"txnId": id, "ownerToken": owner}, &r)
+	if err == nil {
+		err = validateRecord(r)
+		if err == nil && (owner == "" || r.ID != id || r.OwnerToken != owner) {
+			err = fmt.Errorf("renew response does not match the owned transaction")
+		}
+	}
+	return
+}
 func (j *HTTPJournal) Decide(ctx context.Context, id, status string) (r Record, err error) {
 	err = j.request(ctx, "/decide", map[string]any{"txnId": id, "status": status}, &r)
 	if err == nil {

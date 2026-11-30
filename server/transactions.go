@@ -45,12 +45,16 @@ func (n *Node) configureTransactions() {
 	n.cfg.Participant = &participantService{n: n, journal: journal}
 }
 func (t *transactionRuntime) coordinator() *transactions.Coordinator {
-	return &transactions.Coordinator{Journal: t.journal, Participant: t.participant}
+	c := &transactions.Coordinator{Journal: t.journal, Participant: t.participant}
+	if t.n.cfg.EnableTransactionRecovery {
+		c.OwnerToken = t.n.reqPrefix
+	}
+	return c
 }
 func (t *transactionRuntime) recover(ctx context.Context) {
 	defer t.n.groupsWG.Done()
-	// Pending records deliberately remain pending. This worker only retries
-	// durable terminal decisions; it never elects itself owner by timeout.
+	// Metadata lease ticks may durably abort abandoned owned transactions. This
+	// worker delivers those explicit decisions; it never infers an abort locally.
 	for {
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := t.coordinator().Recover(attempt)
@@ -148,7 +152,7 @@ func (t *transactionRuntime) Txn(ctx context.Context, req *kvpb.TxnRequest) (*kv
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	hash := sha256.Sum256(wire)
-	record, err := t.journal.Begin(ctx, req.TxnId, ids, hex.EncodeToString(hash[:]))
+	record, err := t.coordinator().Begin(ctx, req.TxnId, ids, hex.EncodeToString(hash[:]))
 	if err != nil {
 		return nil, transactionError(err)
 	}

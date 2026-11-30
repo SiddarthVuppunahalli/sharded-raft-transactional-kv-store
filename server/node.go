@@ -40,21 +40,22 @@ type TxnHandler interface {
 }
 
 type Config struct {
-	NodeID             uint64
-	ListenAddr         string
-	Peers              map[uint64]string // node id -> advertised address (includes self)
-	Ranges             []multiraft.RangeDescriptor
-	RequestTimeout     time.Duration
-	HTTPListenAddr     string                    // "" = no HTTP range API
-	HTTPPeers          map[uint64]string         // node id -> advertised HTTP host:port
-	MetadataURL        string                    // preferred metadata URL; reporting disabled when both URL options are empty
-	MetadataURLs       []string                  // optional replicas of the same metadata cluster
-	DataDir            string                    // "" = in-memory; otherwise Pebble per range under this dir
-	StateMachine       StateMachine              // nil = in-memory map (ignored when DataDir is set)
-	Txn                TxnHandler                // nil = Txn returns UNIMPLEMENTED
-	Participant        kvpb.TxnParticipantServer // nil = not registered
-	EnableTransactions bool                      // opt-in public coordinator and participant RPCs
-	MetadataHTTPClient *http.Client              // optional transport injection/custom timeout
+	NodeID                    uint64
+	ListenAddr                string
+	Peers                     map[uint64]string // node id -> advertised address (includes self)
+	Ranges                    []multiraft.RangeDescriptor
+	RequestTimeout            time.Duration
+	HTTPListenAddr            string                    // "" = no HTTP range API
+	HTTPPeers                 map[uint64]string         // node id -> advertised HTTP host:port
+	MetadataURL               string                    // preferred metadata URL; reporting disabled when both URL options are empty
+	MetadataURLs              []string                  // optional replicas of the same metadata cluster
+	DataDir                   string                    // "" = in-memory; otherwise Pebble per range under this dir
+	StateMachine              StateMachine              // nil = in-memory map (ignored when DataDir is set)
+	Txn                       TxnHandler                // nil = Txn returns UNIMPLEMENTED
+	Participant               kvpb.TxnParticipantServer // nil = not registered
+	EnableTransactions        bool                      // opt-in public coordinator and participant RPCs
+	EnableTransactionRecovery bool                      // opt-in metadata-owned leases; requires lease API support
+	MetadataHTTPClient        *http.Client              // optional transport injection/custom timeout
 }
 
 type Node struct {
@@ -88,6 +89,9 @@ type applyResult struct {
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	if cfg.EnableTransactionRecovery && !cfg.EnableTransactions {
+		return nil, fmt.Errorf("transaction recovery requires transaction mode")
+	}
 	var metadataAPI *transactions.MetadataEndpoints
 	var err error
 	if cfg.MetadataURL != "" || len(cfg.MetadataURLs) != 0 {

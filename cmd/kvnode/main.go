@@ -44,6 +44,7 @@ func main() {
 	metadataURL := flag.String("metadata-url", env("KV_METADATA_URL", ""), "preferred metadata service base URL; enables range leadership reporting")
 	metadataURLs := flag.String("metadata-urls", env("KV_METADATA_URLS", ""), "comma-separated replica base URLs of the same metadata cluster, in fallback order")
 	transactions := flag.Bool("transactions", env("KV_TRANSACTIONS", "false") == "true", "enable durable public transactions (requires metadata URL and data directory)")
+	recovery := flag.Bool("transaction-recovery", env("KV_TXN_RECOVERY", "false") == "true", "enable coordinator leases (requires metadata lease API support)")
 	timeout := flag.Duration("request-timeout", mustDur(env("KV_REQUEST_TIMEOUT", "2s")), "per-request raft commit timeout")
 	flag.Parse()
 
@@ -73,17 +74,18 @@ func main() {
 		}
 	}
 	node, err := server.NewNode(server.Config{
-		NodeID:             *id,
-		ListenAddr:         *listen,
-		Peers:              peerMap,
-		Ranges:             RangesFromSplits(*splits),
-		RequestTimeout:     *timeout,
-		DataDir:            *dataDir,
-		HTTPListenAddr:     *httpListen,
-		HTTPPeers:          httpPeerMap,
-		MetadataURL:        *metadataURL,
-		MetadataURLs:       strings.FieldsFunc(*metadataURLs, func(r rune) bool { return r == ',' }),
-		EnableTransactions: *transactions,
+		NodeID:                    *id,
+		ListenAddr:                *listen,
+		Peers:                     peerMap,
+		Ranges:                    RangesFromSplits(*splits),
+		RequestTimeout:            *timeout,
+		DataDir:                   *dataDir,
+		HTTPListenAddr:            *httpListen,
+		HTTPPeers:                 httpPeerMap,
+		MetadataURL:               *metadataURL,
+		MetadataURLs:              strings.FieldsFunc(*metadataURLs, func(r rune) bool { return r == ',' }),
+		EnableTransactions:        *transactions,
+		EnableTransactionRecovery: *recovery,
 	})
 	if err != nil {
 		log.Fatal(err)

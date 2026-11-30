@@ -23,6 +23,9 @@ func sameParticipants(a, b []uint64) bool {
 }
 
 func validateRecord(r Record) error {
+	if (r.OwnerToken == "") != (r.LeaseExpires == 0) || len(r.OwnerToken) > 128 {
+		return fmt.Errorf("invalid journal ownership lease")
+	}
 	if r.ID == "" || r.Start == 0 || len(r.Participants) == 0 || len(r.Hash) != 64 || r.Hash != strings.ToLower(r.Hash) {
 		return fmt.Errorf("invalid journal record")
 	}
