@@ -80,6 +80,8 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
                         raise ValueError("timestamp request must be an empty JSON object")
                     timestamp = node.propose({"type": "next_timestamp"})
                     self.send_json(200, {"timestamp": timestamp})
+                elif self.path.startswith("/internal/transactions"):
+                    self.transaction_request()
                 elif self.path.startswith("/api/metadata/"):
                     self.metadata_request()
                 elif self.path.startswith("/api/kv"):
@@ -94,6 +96,29 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
                 self.send_json(status, {"error": message})
             except Exception as exc:
                 self.send_json(503, {"error": str(exc)})
+
+        def transaction_request(self):
+            path, _, query = self.path.partition("?")
+            if self.command == "GET" and path == "/internal/transactions":
+                node.read_barrier()
+                self.send_json(200, {"transactions": store.outstanding_transactions()})
+            elif self.command == "GET" and path == "/internal/transactions/status":
+                params = urllib.parse.parse_qs(query)
+                txn_id = params.get("txnId", [""])[0]
+                if not txn_id:
+                    raise ValueError("txnId is required")
+                node.read_barrier()
+                record = store.transaction(txn_id)
+                self.send_json(200 if record else 404, record or {"error": "unknown transaction"})
+            elif self.command == "POST" and path in (
+                "/internal/transactions/begin", "/internal/transactions/decide", "/internal/transactions/ack"
+            ):
+                command = self.read_json()
+                command["type"] = "txn_" + path.rsplit("/", 1)[1]
+                record = node.propose(command)
+                self.send_json(200, record)
+            else:
+                self.send_json(404, {"error": "transaction endpoint not found"})
 
         def is_leader(self) -> bool:
             with node.lock:

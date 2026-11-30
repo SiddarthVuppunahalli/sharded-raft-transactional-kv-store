@@ -309,7 +309,7 @@ class RaftNode:
             if acknowledgments < self.majority or not current_term_committed:
                 raise RuntimeError("Raft majority is unavailable")
 
-    def propose(self, command: dict) -> int | None:
+    def propose(self, command: dict) -> dict | int | None:
         with self.proposal_lock:
             with self.lock:
                 if self.role != "leader":

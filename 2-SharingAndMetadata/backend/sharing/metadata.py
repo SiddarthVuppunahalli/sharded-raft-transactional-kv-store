@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -47,6 +48,10 @@ class MetadataStore:
                 id INTEGER PRIMARY KEY CHECK (id = 1), timestamp INTEGER NOT NULL
             );
             INSERT OR IGNORE INTO metadata_clock VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS transactions (
+                txn_id TEXT PRIMARY KEY,
+                record TEXT NOT NULL
+            );
             """
         )
 
@@ -171,6 +176,8 @@ class MetadataStore:
                         if entry["command"].get("type") == "next_timestamp":
                             self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
                             result = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
+                        elif entry["command"].get("type", "").startswith("txn_"):
+                            result = self.apply_transaction(entry["command"])
                         else:
                             ranges = apply_command(ranges, version, entry["command"])
                             version += 1
@@ -183,6 +190,72 @@ class MetadataStore:
                     (version, index, json.dumps(ranges, separators=(",", ":"))),
                 )
         return results
+
+    def transaction(self, txn_id: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT record FROM transactions WHERE txn_id=?", (txn_id,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def outstanding_transactions(self) -> list[dict]:
+        with self.lock:
+            records = [json.loads(row[0]) for row in self.db.execute("SELECT record FROM transactions ORDER BY txn_id")]
+            return [r for r in records if r["status"] == "PENDING" or r["acknowledged"] != r["participants"]]
+
+    def apply_transaction(self, command: dict) -> dict:
+        """Only called from apply_committed, in its SQLite transaction and lock.
+
+        All checks precede mutations: a rejected command must have no effects.
+        A final decision and its timestamp are one atomic replicated operation.
+        """
+        txn_id = command.get("txnId")
+        if not isinstance(txn_id, str) or not txn_id or len(txn_id) > 128:
+            raise MetadataError("transaction ID must be 1..128 characters")
+        kind = command["type"]
+        record = self.transaction(txn_id)
+        if kind == "txn_begin":
+            request_hash = command.get("requestHash")
+            if not isinstance(request_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", request_hash):
+                raise MetadataError("requestHash must be a lowercase SHA-256 digest")
+            participants = command.get("participants")
+            if not isinstance(participants, list) or not participants:
+                raise MetadataError("participants must be a nonempty range ID list")
+            participants = sorted(integer(p, "participant range ID") for p in participants)
+            if len(set(participants)) != len(participants):
+                raise MetadataError("duplicate participant range ID")
+            if record:
+                if record["participants"] != participants or record["requestHash"] != request_hash:
+                    raise MetadataError("transaction request and participant set are immutable")
+                return record
+            self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
+            timestamp = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
+            record = dict(txnId=txn_id, requestHash=request_hash, participants=participants, acknowledged=[],
+                          startTimestamp=timestamp, commitTimestamp=0, status="PENDING")
+        elif kind == "txn_decide":
+            if record is None:
+                raise MetadataError("transaction must be begun before deciding")
+            decision = command.get("status")
+            if decision not in ("COMMITTED", "ABORTED"):
+                raise MetadataError("decision must be COMMITTED or ABORTED")
+            if record["status"] != "PENDING":
+                if record["status"] != decision:
+                    raise MetadataError("transaction decision is immutable")
+                return record
+            if decision == "COMMITTED":
+                self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
+                record["commitTimestamp"] = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
+            record["status"] = decision
+        elif kind == "txn_ack":
+            if record is None or record["status"] == "PENDING":
+                raise MetadataError("cannot acknowledge an undecided transaction")
+            participant = integer(command.get("rangeId"), "participant range ID")
+            if participant not in record["participants"]:
+                raise MetadataError("range is not a transaction participant")
+            record["acknowledged"] = sorted(set(record["acknowledged"] + [participant]))
+        else:
+            raise MetadataError("unknown transaction command")
+        self.db.execute("INSERT OR REPLACE INTO transactions VALUES (?, ?)",
+                        (txn_id, json.dumps(record, separators=(",", ":"))))
+        return record
 
     def snapshot(self) -> dict:
         with self.lock:
