@@ -1,0 +1,54 @@
+# Opt-in persistent, replicated metadata cluster. Use instead of router.sh:
+# docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml up -d --build
+# Register the initial range map after the cluster elects its leaders.
+x-metadata: &metadata
+  build:
+    context: .
+    dockerfile: 2-SharingAndMetadata/Dockerfile
+  image: kvstore-metadata:dev
+  networks: [kvnet]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/metadata/ranges', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+  environment: &metadata-env
+    METADATA_PEERS: 1=metadata:9090,2=metadata2:9090,3=metadata3:9090
+    METADATA_HTTP_PEERS: 1=metadata:8080,2=metadata2:8080,3=metadata3:8080
+    RANGE_NODES: 1=kv1:8080,2=kv2:8080,3=kv3:8080
+
+services:
+  kv1:
+    volumes: [kv1-data:/data]
+  kv2:
+    volumes: [kv2-data:/data]
+  kv3:
+    volumes: [kv3-data:/data]
+  metadata:
+    <<: *metadata
+    environment:
+      <<: *metadata-env
+      METADATA_NODE_ID: "1"
+    volumes: [metadata1-data:/data]
+    ports: ["127.0.0.1:18080:8080"]
+  metadata2:
+    <<: *metadata
+    environment:
+      <<: *metadata-env
+      METADATA_NODE_ID: "2"
+    volumes: [metadata2-data:/data]
+  metadata3:
+    <<: *metadata
+    environment:
+      <<: *metadata-env
+      METADATA_NODE_ID: "3"
+    volumes: [metadata3-data:/data]
+
+volumes:
+  kv1-data:
+  kv2-data:
+  kv3-data:
+  metadata1-data:
+  metadata2-data:
+  metadata3-data:
