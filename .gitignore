@@ -6,3 +6,6 @@
 2-SharingAndMetadata/tests/test_routing.py
 .router/
 .idea/
+
+# Local commit helpers are not project deliverables.
+scripts/commit-*-checkpoint.ps1

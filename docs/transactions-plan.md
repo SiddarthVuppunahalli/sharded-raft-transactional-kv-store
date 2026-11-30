@@ -38,7 +38,7 @@ The user validated metadata and the initial storage foundation, then the full Go
 
 The branch is `siddarth/distributed-transactions`. Git metadata and the Docker engine pipe remain inaccessible to the assistant; commits and Docker validation use the user's terminal. Session policy disables elevated sandbox approval. The user's dependency downloads made cached Go dependencies available to the assistant, so offline Go checks now run. HTTP/socket tests remain restricted in the assistant session; the user's successful metadata run supersedes the earlier sandbox-only failures.
 
-The initial five logical commits were created by the user through `scripts/commit-transaction-checkpoint.ps1`. Further integration changes require their own commit after validation; do not rerun that initial checkpoint script for later work. New tests cover participant prepare/commit restarts, conflict rejection without stopping Raft, abort fencing, range validation and three-replica durable replication. Docker bank/chaos validation is still outstanding.
+The initial five logical commits were created by the user. Further integration changes require their own commit after validation. Temporary commit helpers have been removed from the current tree and ignored; use direct Git commands for future checkpoints. New tests cover participant prepare/commit restarts, conflict rejection without stopping Raft, abort fencing, range validation and three-replica durable replication. Docker bank/chaos validation is still outstanding.
 
 Validation of the new Raft integration: `go test ./transactions ./multiraft -timeout=90s` passed in the assistant session, including existing crash recovery and all new participant tests. `git diff --check` passed. The server tests compiled but failed to elect leaders under socket restrictions; the broader network-dependent run was stopped. `go test -race ./transactions ./multiraft` could not start because CGO is disabled. Run the full Go suite from the user's terminal before committing this integration; race and Docker gates remain outstanding.
 
@@ -63,9 +63,10 @@ Validation in the assistant session:
 - `go vet ./...`, `git diff --check`, updated Compose configuration and checkpoint script syntax: passed.
 - Cross-range transfers, lost decision responses, incomplete acknowledgments and recovery, immutable retry payloads, read-only transactions, pending-request resumption, interrupted phase-two delivery with read resolution, versioned single-key/HTTP writes, tombstones, snapshot retention, and legacy-data preservation are covered.
 
-No live metadata writes or Docker cluster run was performed. Full socket-based
-Go tests must still run in the user's terminal. Race testing needs a CGO toolchain.
+No live metadata writes or Docker cluster run was performed. The user subsequently
+reported passing full local tests and committed the public checkpoint as
+`f2df246`, `b97c08a`, and `2540747`. Race testing needs a CGO toolchain.
 Docker bank/crash/partition/restore validation, endpoint failover, abandoned owner
-takeover, and split/move fencing remain outstanding. Use
-`scripts/commit-public-transactions-checkpoint.ps1` to run the local full suite
-and vet, then create three logical commits without pushing.
+takeover, and split/move fencing remain outstanding. Run `go test ./... -timeout=120s`
+and `go vet ./...` for future code checkpoints, then stage reviewed files and
+commit directly. Commit-helper scripts are not project deliverables.
