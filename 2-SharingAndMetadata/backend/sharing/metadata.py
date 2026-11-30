@@ -183,7 +183,16 @@ class MetadataStore:
                         elif entry["command"].get("type", "").startswith("txn_"):
                             result = self.apply_transaction(entry["command"])
                         else:
-                            ranges = apply_command(ranges, version, entry["command"])
+                            updated = apply_command(ranges, version, entry["command"])
+                            # Retained history pins physical range identity, even
+                            # after all acks: old snapshots/retries still need it.
+                            old = {r["id"]: range_binding(r) for r in ranges}
+                            new = {r["id"]: range_binding(r) for r in updated}
+                            protected = {rid for row in self.db.execute("SELECT record FROM transactions")
+                                         for rid in json.loads(row[0])["participants"]}
+                            if any(old.get(rid) != new.get(rid) for rid in protected):
+                                raise MetadataError("transaction topology conflict: retained history pins range boundaries and replicas")
+                            ranges = updated
                             version += 1
                     except MetadataError as exc:
                         result = str(exc)
@@ -204,6 +213,12 @@ class MetadataStore:
         with self.lock:
             records = [json.loads(row[0]) for row in self.db.execute("SELECT record FROM transactions ORDER BY txn_id")]
             return [r for r in records if r["status"] == "PENDING" or r["acknowledged"] != r["participants"]]
+
+    def topology_pins(self) -> dict:
+        with self.lock:
+            ids = sorted({rid for row in self.db.execute("SELECT record FROM transactions")
+                          for rid in json.loads(row[0])["participants"]})
+            return dict(pinnedRangeIds=ids, policy="retained-history", onlineChangesSupported=False)
 
     def apply_transaction(self, command: dict) -> dict:
         """Only called from apply_committed, in its SQLite transaction and lock.
@@ -245,12 +260,23 @@ class MetadataStore:
             if record:
                 if record["participants"] != participants or record["requestHash"] != request_hash:
                     raise MetadataError("transaction request and participant set are immutable")
+                if record.get("participantRanges") is not None and command.get("participantRanges") is not None:
+                    if bindings(command["participantRanges"], participants) != record["participantRanges"]:
+                        raise MetadataError("transaction participant ranges are immutable")
                 # Begin never steals ownership or renews an abandoned lease.
                 return record
+            participant_ranges = None
+            if "participantRanges" in command:
+                participant_ranges = bindings(command["participantRanges"], participants)
+                current = {r["id"]: range_binding(r) for r in self.snapshot()["ranges"]}
+                if any(current.get(r["id"]) != r for r in participant_ranges):
+                    raise MetadataError("transaction topology conflict: stale participant ranges")
             self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
             timestamp = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
             record = dict(txnId=txn_id, requestHash=request_hash, participants=participants, acknowledged=[],
                           startTimestamp=timestamp, commitTimestamp=0, status="PENDING")
+            if participant_ranges is not None:
+                record["participantRanges"] = participant_ranges
             if owner is not None:
                 tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
                 record.update(ownerToken=owner, leaseExpiresAtTick=tick + 30)
@@ -366,6 +392,21 @@ def public_range(item: dict) -> dict:
         "replicaIds": item["replicaIds"],
         "leaderId": item["leaderId"],
     }
+
+
+def range_binding(item: dict) -> dict:
+    checked = prepare_range(item)
+    return dict(id=checked["id"], startKey=checked["startKey"], endKey=checked["endKey"],
+                replicaIds=sorted(checked["replicaIds"]))
+
+
+def bindings(items, participants: list[int]) -> list[dict]:
+    if not isinstance(items, list) or not items:
+        raise MetadataError("participantRanges must be a nonempty descriptor list")
+    result = sorted((range_binding(item) for item in items), key=lambda item: item["id"])
+    if [r["id"] for r in result] != participants:
+        raise MetadataError("participantRanges must match the complete participant set")
+    return result
 
 
 def apply_command(ranges: list[dict], version: int, command: dict) -> list[dict]:

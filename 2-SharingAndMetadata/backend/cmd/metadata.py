@@ -93,7 +93,7 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
                 self.send_json(exc.status, {"error": str(exc)})
             except (MetadataError, ValueError) as exc:
                 message = str(exc)
-                status = 409 if message.startswith("metadata version conflict") else 400
+                status = 409 if message.startswith(("metadata version conflict", "transaction topology conflict")) else 400
                 self.send_json(status, {"error": message})
             except Exception as exc:
                 self.send_json(503, {"error": str(exc)})
@@ -103,6 +103,9 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
             if self.command == "GET" and path == "/internal/transactions":
                 node.read_barrier()
                 self.send_json(200, {"transactions": store.outstanding_transactions()})
+            elif self.command == "GET" and path == "/internal/transactions/topology":
+                node.read_barrier()
+                self.send_json(200, store.topology_pins())
             elif self.command == "GET" and path == "/internal/transactions/status":
                 params = urllib.parse.parse_qs(query)
                 txn_id = params.get("txnId", [""])[0]

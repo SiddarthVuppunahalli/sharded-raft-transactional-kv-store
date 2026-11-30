@@ -42,6 +42,7 @@ class TransactionRaftTest(unittest.TestCase):
                 call("/ack", dict(txnId="api", rangeId=1))
                 call("/ack", dict(txnId="api", rangeId=2))
                 self.assertEqual(call("")["transactions"], [])
+                self.assertEqual(call("/topology"),dict(pinnedRangeIds=[1,2],policy="retained-history",onlineChangesSupported=False))
                 owned = call("/begin", dict(txnId="owned-api", participants=[1], requestHash="c" * 64, ownerToken="process-1"))
                 self.assertEqual(owned["ownerToken"], "process-1")
                 self.assertEqual(call("/renew", dict(txnId="owned-api", ownerToken="process-1")), owned)
