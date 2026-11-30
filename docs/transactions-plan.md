@@ -17,12 +17,13 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 1. [x] Replicated transaction journal: begin, immutable decision, query, outstanding delivery list, acknowledgments; restart, fencing and real metadata leader-failure tests.
 2. [x] Deterministic MVCC state machine: versions, tombstones, intents, first-committer-wins validation, idempotent terminal transitions; deterministic tests.
 3. [x] Pebble atomic batches and internal Raft participant integration; snapshot read barriers; tests with restart.
-   - Durable participant dispatch, checkpoint restart floors and deterministic rejection results are implemented. Ordered snapshot commands capture MVCC values/blocking intents at apply. Embedded Node participant methods and a metadata decision resolver are tested. Public participant RPC registration belongs to the next API integration step.
+   - Durable participant dispatch, checkpoint restart floors and deterministic rejection results are implemented. Ordered snapshot commands capture MVCC values/blocking intents at apply. Embedded Node participant methods, public participant RPCs and a metadata decision resolver are tested.
 4. [x] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, stable retry IDs and terminal recovery; register gRPC APIs.
    - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Automatic abandoned-PENDING takeover and topology fencing remain separate gaps.
 5. [x] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
    - HTTP and gRPC paths use MVCC in transaction mode; read-only participants and partial cross-range commit resolution are tested. Legacy volume migration is not implemented; transaction mode rejects unversioned records.
-6. [ ] Docker services and persistent volumes; three metadata replicas; health/readiness and recovery lifecycle.
+6. [x] Docker services and persistent volumes; three metadata replicas; observed startup/readiness and restart recovery.
+   - Six-container deployment and KV/metadata persistence checks passed. Endpoint failover and abandoned-PENDING takeover remain incomplete.
 7. [ ] Cross-range bank test, concurrent conflict test, coordinator crash windows, participant crashes, partitions, and restored volumes.
 8. [ ] Cloud deployment recommendation and reproducible demo instructions.
 
@@ -33,6 +34,11 @@ Run metadata unit and real multi-replica tests. Run Go state-machine tests, then
 ## Checkpoint
 
 The user validated metadata and the initial storage foundation, then the full Go suite for both `942f5b2` and snapshot checkpoint `e250080`. Public APIs and versioned single-key operations are now implemented against the chosen metadata contract (`metadata-handoff.md`). New end-to-end tests use in-memory gRPC, real Raft/Pebble and a metadata HTTP fixture; they do not validate the teammate's live endpoint or a Docker cluster. Pending coordinator takeover still requires a metadata-enforced ownership/lease design; no automatic timeout abort is claimed.
+
+Subsequent user-run Docker validation passed the baseline, observed leader crash,
+KV network isolation, metadata-peer crash and KV/metadata restart cases described
+below. These runs validate the local prototype deployment, not the teammate's
+live endpoint or every decision window.
 
 ## Environment
 
@@ -70,3 +76,54 @@ Docker bank/crash/partition/restore validation, endpoint failover, abandoned own
 takeover, and split/move fencing remain outstanding. Run `go test ./... -timeout=120s`
 and `go vet ./...` for future code checkpoints, then stage reviewed files and
 commit directly. Commit-helper scripts are not project deliverables.
+
+## Docker baseline
+
+The user built and started the three KV / three metadata transaction cluster.
+All metadata containers reported healthy, and both default ranges were registered
+with three replicas. `results/transactions-bank.json` records the first real
+Docker bank run: 4 workers, 10 accounts, 21.4 seconds, 37 completed transfer
+attempts, 0 request errors, 15 audits, 0 violations, 15 aborted transfers, and
+`correctness: OK`. Transfer-attempt p50/p99 latency was 2129/4264 ms. Aborted
+attempts are included in the completed count; these are not 37 confirmed commits.
+The baseline validates the audited balance invariant under this workload, not
+crash/partition availability or performance targets.
+
+The next Docker run hard-killed the current range-1 leader `kv3`, held it down
+for roughly ten seconds, then restarted it with its existing volume. The user
+reported new leaders `{1:1, 2:2}`. `results/transactions-bank-leader-crash.json`
+records 4 workers over 63.1 seconds: 78 completed attempts (including 32 aborts),
+zero request errors, 31 audits, zero violations, `correctness: OK`, and
+transfer-attempt p50/p99 latency of 2999/6250 ms. This validates the observed
+crash/restart workload; it does not cover every coordinator decision window.
+The reported 3290 ms completion gap is not a direct measurement of election time.
+The user then stopped all workloads, captured all ten account values, restarted
+`kv1`, `kv2` and `kv3` with their existing volumes, and compared every value.
+All ten matched: 105, 107, 116, 82, 108, 80, 76, 124, 111 and 91 (total 1000).
+This validates the observed KV-node restart persistence case; metadata remained
+running. The user subsequently allocated timestamp 534, restarted all three
+metadata replicas with their existing volumes, and allocated timestamp 535.
+This validates the observed counter restart case. The user then verified an
+existing COMMITTED record (`d621a39d1f3a8d27fdae11349ed02c7d`, start 1, commit 2,
+participants/acknowledgments [1,2]) was identical after another restart of all
+three metadata replicas. Partitions, endpoint failure and restoration
+from backups remain untested. Abandoned-PENDING takeover is still incomplete.
+
+## Automated Docker smoke suite
+
+The local-only runner v3 completed all four scenarios successfully on November
+30. The run summary and raw outputs remain ignored under `.local-tests/`.
+Unlike the first two runner attempts (which never injected a fault), this run
+recorded successful fault application and restoration within the live workloads.
+
+| Scenario | Observed result |
+|---|---|
+| KV network isolation | `kv1` disconnected from the Compose network for roughly 11 seconds; 46 audits, 0 violations, 105 completed attempts including 45 aborts, 0 request errors; balances totaled 1000 after healing. |
+| Metadata-peer crash | `metadata2` killed and restarted with its volume; 34 audits, 0 violations, 79 completed attempts including 35 aborts. Four request errors occurred (3 Unavailable, 1 DeadlineExceeded); audited correctness held and service recovered. The configured front metadata endpoint stayed up. |
+| All KV nodes restarted | All ten before/after balances matched; total remained 1000. |
+| All metadata replicas restarted | The selected committed record, hash, participant set and acknowledgments matched exactly; timestamp increased from 2446 to 2459; balances were preserved. |
+
+PASS means the smoke suite's audited correctness/recovery checks passed. It does
+not imply uninterrupted request availability, precise election-time measurement,
+full crash-window coverage, restoration from a backup, or automatic takeover of
+abandoned PENDING transactions. No scripts or raw run results are tracked by Git.

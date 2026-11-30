@@ -9,3 +9,6 @@
 
 # Local commit helpers are not project deliverables.
 scripts/commit-*-checkpoint.ps1
+
+# Local Docker test runners and captured outputs; never publish these.
+.local-tests/

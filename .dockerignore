@@ -1,3 +1,7 @@
 .git
 results
 *.md
+.router/
+.idea/
+**/__pycache__/
+.local-tests/

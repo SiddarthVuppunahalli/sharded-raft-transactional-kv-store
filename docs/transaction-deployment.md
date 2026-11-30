@@ -6,6 +6,9 @@ No cloud account or budget has been chosen. Complete correctness gates locally b
 
 The opt-in overlay builds metadata from the current checkout, starts three independent metadata replicas, and mounts a separate named volume for every metadata and KV replica:
 
+Only `kv1` and `metadata` build the two shared image tags. Other replicas reuse
+those local images, avoiding concurrent exports to the same image name.
+
 ```sh
 docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml config --quiet
 docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml up -d --build
@@ -23,7 +26,7 @@ Metadata transaction logic runs in the metadata image. Coordinators, participant
 
 The API contract for the teammate's hosted service is in `metadata-handoff.md`. `KV_METADATA_URL` includes `/be` for that deployment, whereas Compose uses the private metadata service URL. `KV_PEERS` must contain participant gRPC addresses reachable by the nodes; the public HTTPS metadata URL does not proxy those RPCs.
 
-After registration, run an initial bank smoke test (not yet executed in Docker here):
+After registration, run a bank smoke test:
 
 ```sh
 docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml run --rm tools kvbench --workload bank --duration 20s --concurrency 4 --accounts 10 --op-timeout 10s --out /results/transactions-bank.json
@@ -54,4 +57,14 @@ Sources:
 
 Pass cross-range Docker bank tests with active transactions, crash-window tests, partitions and consistent volume restoration. Complete abandoned-coordinator takeover, topology fencing and metadata endpoint failover before claiming those availability cases. Confirm private access, backups and budget.
 
-Updated Compose syntax validates. Image build, restart and container fault tests remain blocked by Docker engine access in the assistant session.
+The user successfully built and started this overlay. The first Docker bank run
+reported `correctness: OK`, 15 audits, zero violations and zero request errors
+(4 workers, 10 accounts, roughly 21 seconds). Results are in
+`results/transactions-bank.json`. Docker engine access remains blocked in the
+assistant session; the user runs container commands. A subsequent automated
+smoke run passed KV network isolation, a metadata-peer crash and KV/metadata
+restart persistence. The metadata-peer crash produced four transient request
+errors while audits found zero balance violations. These are bounded smoke
+results; exhaustive crash windows, backup restoration, front-endpoint failover
+and abandoned-owner takeover remain outstanding. See `transactions-plan.md`
+for the detailed results; local runners and raw logs are Git-ignored.
