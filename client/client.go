@@ -16,8 +16,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/api/kvpb"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 )
 
 type Client struct {
@@ -195,8 +197,12 @@ func (c *Client) do(ctx context.Context, key []byte, fn func(context.Context, *g
 }
 
 func (c *Client) Put(ctx context.Context, key, value []byte) error {
+	id, err := transactions.NewID()
+	if err != nil {
+		return err
+	}
 	return c.do(ctx, key, func(ctx context.Context, conn *grpc.ClientConn) error {
-		_, err := kvpb.NewKVClient(conn).Put(ctx, &kvpb.PutRequest{Key: key, Value: value})
+		_, err := kvpb.NewKVClient(conn).Put(ctx, &kvpb.PutRequest{Key: key, Value: value, RequestId: id})
 		return err
 	})
 }
@@ -214,14 +220,32 @@ func (c *Client) Get(ctx context.Context, key []byte) (value []byte, found bool,
 }
 
 func (c *Client) Delete(ctx context.Context, key []byte) error {
+	id, err := transactions.NewID()
+	if err != nil {
+		return err
+	}
 	return c.do(ctx, key, func(ctx context.Context, conn *grpc.ClientConn) error {
-		_, err := kvpb.NewKVClient(conn).Delete(ctx, &kvpb.DeleteRequest{Key: key})
+		_, err := kvpb.NewKVClient(conn).Delete(ctx, &kvpb.DeleteRequest{Key: key, RequestId: id})
 		return err
 	})
 }
 
 // Txn sends a transaction to any node (the coordinator routes internally).
 func (c *Client) Txn(ctx context.Context, req *kvpb.TxnRequest) (*kvpb.TxnResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("transaction request is required")
+	}
+	// Each call is a new operation unless the caller explicitly supplies an ID.
+	// Clone templates (the bank auditor reuses one), and preserve the chosen ID
+	// across all internal retries. For retries across calls, set TxnId yourself.
+	req = proto.Clone(req).(*kvpb.TxnRequest)
+	if req.TxnId == "" {
+		id, err := transactions.NewID()
+		if err != nil {
+			return nil, err
+		}
+		req.TxnId = id
+	}
 	var resp *kvpb.TxnResponse
 	var key []byte
 	if len(req.Ops) > 0 {
