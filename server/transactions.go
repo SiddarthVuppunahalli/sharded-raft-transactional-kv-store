@@ -36,8 +36,8 @@ type transactionRuntime struct {
 }
 
 func (n *Node) configureTransactions() {
-	metadata := &transactions.HTTPMetadata{BaseURL: n.cfg.MetadataURL, Client: n.cfg.MetadataHTTPClient}
-	journal := &transactions.HTTPJournal{BaseURL: n.cfg.MetadataURL, Client: n.cfg.MetadataHTTPClient}
+	metadata := &transactions.HTTPMetadata{Endpoints: n.metadataAPI}
+	journal := &transactions.HTTPJournal{Endpoints: n.metadataAPI}
 	remote := transactions.NewGRPCParticipant(n.cfg.Peers)
 	remote.AttemptTimeout = n.cfg.RequestTimeout
 	n.txns = &transactionRuntime{n: n, journal: journal, metadata: metadata, participant: remote, remote: remote}

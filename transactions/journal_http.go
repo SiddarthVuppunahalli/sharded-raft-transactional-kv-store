@@ -10,11 +10,15 @@ import (
 // HTTPJournal uses the metadata leader-forwarding API. Callers supply deadlines;
 // an HTTP timeout is an unknown outcome, not evidence of an aborted decision.
 type HTTPJournal struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL   string
+	Client    *http.Client
+	Endpoints *MetadataEndpoints // optional shared replica pool; overrides BaseURL/Client
 }
 
 func (j *HTTPJournal) request(ctx context.Context, path string, body any, out any) error {
+	if j.Endpoints != nil {
+		return j.Endpoints.Request(ctx, "/internal/transactions"+path, body, out)
+	}
 	return metadataRequest(ctx, j.Client, j.BaseURL, "/internal/transactions"+path, body, out)
 }
 func (j *HTTPJournal) Begin(ctx context.Context, id string, ids []uint64, hash string) (r Record, err error) {

@@ -25,8 +25,9 @@ func (e *MetadataHTTPError) Error() string {
 // deployed behind the teammate's reverse proxy. No request uses the live service
 // unless a caller explicitly configures that base URL.
 type HTTPMetadata struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL   string
+	Client    *http.Client
+	Endpoints *MetadataEndpoints // optional shared replica pool; overrides BaseURL/Client
 }
 
 type MetadataRange struct {
@@ -43,8 +44,7 @@ type Route struct {
 }
 
 func metadataRequest(ctx context.Context, client *http.Client, base, path string, body, out any) error {
-	parsed, err := url.Parse(base)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if !validMetadataURL(base) {
 		return fmt.Errorf("metadata base URL must be HTTP(S) without query or fragment")
 	}
 	method := http.MethodGet
@@ -66,7 +66,7 @@ func metadataRequest(ctx context.Context, client *http.Client, base, path string
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return err
+		return &metadataTransportError{err}
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -74,19 +74,29 @@ func metadataRequest(ctx context.Context, client *http.Client, base, path string
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (4<<20)+1))
 	if err != nil {
-		return err
+		return &metadataTransportError{err}
 	}
 	if len(data) > 4<<20 {
 		return fmt.Errorf("metadata response exceeds 4 MiB")
 	}
+	if out == nil {
+		return nil
+	}
 	return json.Unmarshal(data, out)
+}
+
+func (m *HTTPMetadata) request(ctx context.Context, path string, body, out any) error {
+	if m.Endpoints != nil {
+		return m.Endpoints.Request(ctx, path, body, out)
+	}
+	return metadataRequest(ctx, m.Client, m.BaseURL, path, body, out)
 }
 
 func (m *HTTPMetadata) NextTimestamp(ctx context.Context) (uint64, error) {
 	var out struct {
 		Timestamp uint64 `json:"timestamp"`
 	}
-	if err := metadataRequest(ctx, m.Client, m.BaseURL, "/internal/timestamps/next", struct{}{}, &out); err != nil {
+	if err := m.request(ctx, "/internal/timestamps/next", struct{}{}, &out); err != nil {
 		return 0, err
 	}
 	if out.Timestamp == 0 {
@@ -97,7 +107,7 @@ func (m *HTTPMetadata) NextTimestamp(ctx context.Context) (uint64, error) {
 
 func (m *HTTPMetadata) Lookup(ctx context.Context, key string) (Route, error) {
 	var route Route
-	if err := metadataRequest(ctx, m.Client, m.BaseURL, "/api/metadata/lookup?key="+url.QueryEscape(key), nil, &route); err != nil {
+	if err := m.request(ctx, "/api/metadata/lookup?key="+url.QueryEscape(key), nil, &route); err != nil {
 		return route, err
 	}
 	r := route.Range

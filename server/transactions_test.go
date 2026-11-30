@@ -147,11 +147,15 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 	return reply(200, r)
 }
 
-func startPublicTransactions(t *testing.T) (*Node, kvpb.KVClient, kvpb.TxnParticipantClient, *transactionMetadataFixture) {
+func startPublicTransactions(t *testing.T, options ...func(*Config)) (*Node, kvpb.KVClient, kvpb.TxnParticipantClient, *transactionMetadataFixture) {
 	t.Helper()
 	dir := t.TempDir()
 	fixture := &transactionMetadataFixture{records: map[string]transactions.Record{}}
-	node, err := NewNode(Config{NodeID: 1, Peers: map[uint64]string{1: "passthrough:///node1"}, DataDir: dir, EnableTransactions: true, MetadataURL: "https://metadata.test/be", MetadataHTTPClient: &http.Client{Transport: fixture}, Ranges: []multiraft.RangeDescriptor{{ID: 1, EndKey: "m"}, {ID: 2, StartKey: "m"}}})
+	cfg := Config{NodeID: 1, Peers: map[uint64]string{1: "passthrough:///node1"}, DataDir: dir, EnableTransactions: true, MetadataURL: "https://metadata.test/be", MetadataHTTPClient: &http.Client{Transport: fixture}, Ranges: []multiraft.RangeDescriptor{{ID: 1, EndKey: "m"}, {ID: 2, StartKey: "m"}}}
+	for _, option := range options {
+		option(&cfg)
+	}
+	node, err := NewNode(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

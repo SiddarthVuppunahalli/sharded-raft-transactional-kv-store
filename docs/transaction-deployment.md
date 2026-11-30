@@ -34,7 +34,31 @@ docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml r
 
 Inspect `results/transactions-bank.json`: require `correctness: "OK"`, nonzero audits, and actual transfer activity. SKIPPED/UNKNOWN and an idle workload are incomplete, even if the CLI exits zero. Use a new logical transaction ID for each audit, preserving IDs only for retries of the same operation; the Go client handles ID-less templates accordingly.
 
-The Go journal client and existing leader reporter currently target one metadata endpoint. Add endpoint failover or a redundant internal load balancer before claiming metadata availability when that endpoint dies.
+KV nodes now share metadata endpoint failover across timestamp allocation,
+range lookups, journal/recovery operations and leadership reports. Keep
+`KV_METADATA_URL` / `--metadata-url` as the preferred base URL and optionally add
+comma-separated replicas using `KV_METADATA_URLS` / `--metadata-urls`. The list
+can also be used without a preferred URL. All URLs must serve the same metadata
+Raft cluster and preserve its quorum-read and immutable-decision guarantees.
+Each base can include a reverse-proxy path such as `/be`.
+
+The overlay supplies all three metadata URLs. The client remembers a successful
+endpoint and tries each replica once on transport failures or HTTP 502/503/504,
+with a two-second attempt limit and a share of the caller's remaining deadline.
+Other HTTP errors and invalid successful responses are returned to the caller.
+Journal retries retain the same ID/payload; lost timestamp replies may leave
+unused counter values. No outage implies an aborted transaction.
+
+Rebuild/recreate the KV and metadata containers to activate these changes. The
+metadata Raft implementation collects a fresh majority without waiting for a
+blocked minority. In-memory API tests cover endpoint loss and uncertain decisions;
+the user-run Docker front-endpoint crash case also passed: 69 newly begun,
+fully acknowledged commits were observed before healing, and the concurrent
+bank run reported 62 audits, zero violations and zero request errors. These
+commits include read-only transactions. KV/metadata restart persistence also
+passed after the fault. The host HTTP
+router at port 18080 still goes down with its container; KV-side failover keeps
+gRPC transactions and participant recovery independent of that one endpoint.
 
 ## Cloud progression
 
@@ -55,7 +79,10 @@ Sources:
 
 ## Before deployment
 
-Pass cross-range Docker bank tests with active transactions, crash-window tests, partitions and consistent volume restoration. Complete abandoned-coordinator takeover, topology fencing and metadata endpoint failover before claiming those availability cases. Confirm private access, backups and budget.
+Extend the passing cross-range bank, crash, partition and restart smoke cases
+with exhaustive crash windows and consistent backup restoration. Complete
+abandoned-coordinator takeover and topology fencing before claiming those
+availability cases. Confirm private access, backups and budget.
 
 The user successfully built and started this overlay. The first Docker bank run
 reported `correctness: OK`, 15 audits, zero violations and zero request errors
@@ -65,6 +92,8 @@ assistant session; the user runs container commands. A subsequent automated
 smoke run passed KV network isolation, a metadata-peer crash and KV/metadata
 restart persistence. The metadata-peer crash produced four transient request
 errors while audits found zero balance violations. These are bounded smoke
-results; exhaustive crash windows, backup restoration, front-endpoint failover
-and abandoned-owner takeover remain outstanding. See `transactions-plan.md`
+results. A later run passed front-endpoint failover and both restart persistence
+checks after fixing metadata Raft's wait for a dead minority. Exhaustive crash
+windows, backup restoration and abandoned-owner takeover remain outstanding.
+See `transactions-plan.md`
 for the detailed results; local runners and raw logs are Git-ignored.

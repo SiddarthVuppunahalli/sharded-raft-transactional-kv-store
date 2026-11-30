@@ -2,11 +2,18 @@
 
 ## Current checkpoint
 
-Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go supplies durable MVCC participants, ordered snapshot reads, public gRPC transactions, and terminal-decision recovery. Enable the new API with `KV_TRANSACTIONS=true` / `--transactions`, persistent data and a metadata URL. Both HTTP and gRPC single-key operations use MVCC in this mode. End-to-end tests exercise the API through in-memory gRPC with real Raft/Pebble and a metadata HTTP contract fixture. Docker cluster/fault validation and abandoned-PENDING takeover remain unfinished. The chosen external metadata contract is in `metadata-handoff.md`.
+Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go supplies durable MVCC participants, ordered snapshot reads, public gRPC transactions, and terminal-decision recovery. Enable the new API with `KV_TRANSACTIONS=true` / `--transactions`, persistent data and metadata URLs. Both HTTP and gRPC single-key operations use MVCC in this mode. End-to-end tests exercise the API through in-memory gRPC with real Raft/Pebble and a metadata HTTP contract fixture. Docker bank, leader-crash, partition, metadata endpoint failover and restart persistence smoke cases have passed; exhaustive crash windows, backup restoration and abandoned-PENDING takeover remain unfinished. The chosen external metadata contract is in `metadata-handoff.md`.
 
 ## Internal metadata API
 
 Followers forward requests to the metadata leader. Reads use a quorum barrier. Writes return after Raft commitment.
+
+Metadata election/replication rounds collect a fresh majority without waiting
+for a slow minority. Each peer has at most one in-flight RPC; a busy peer's older
+reply is never counted for a later read barrier or vote. Late higher terms still
+force step-down. Followers learn newly advanced commit indexes on the next
+heartbeat/round. Loss of quorum still rejects reads/writes with an unknown write
+outcome; cached match indexes alone do not authorize a read.
 
 | Method | Path | Contract |
 |---|---|---|
@@ -55,6 +62,18 @@ Latest single-key reads allocate a metadata timestamp and pass through an ordere
 
 Writes are predefined, with the last operation winning for duplicate write keys; all GETs refer to the original pre-write snapshot. Prepare runs concurrently across ranges. Read-only ranges durably prepare empty intents; compare-only ranges lock/validate guards normally. Public Txn completes its 2PC decision/delivery before fetching GET results at the original start timestamp. This permits a retry to resume its own prepared writes without waiting on its PENDING decision. MVCC versions are retained so committed retries reproduce read results. ABORTED responses contain no GET results. A response lost during decision/delivery/result fetching has an unknown outcome until the same ID is retried or status queried.
 
-The node periodically replays terminal decisions to unacknowledged ranges. Multiple workers may do this safely using idempotent participant completion/acks. PENDING records are not auto-aborted. Explicit same-request retries can resume them, but no automatic owner/lease takeover exists for permanently abandoned requests. A metadata URL remains a single endpoint dependency until failover or a redundant service address is configured.
+The node periodically replays terminal decisions to unacknowledged ranges. Multiple workers may do this safely using idempotent participant completion/acks. PENDING records are not auto-aborted. Explicit same-request retries can resume them, but no automatic owner/lease takeover exists for permanently abandoned requests.
+
+`KV_METADATA_URLS` configures alternate HTTP replicas of the same metadata Raft
+cluster. Timestamp/routing/journal requests and leadership reports share the last
+successful endpoint. Transport errors and HTTP 502/503/504 can replay the same
+operation through another replica; each endpoint is attempted at most once per
+call within bounded attempt/caller deadlines. Application errors and malformed
+successful responses do not trigger fallback. Begin/Decide/Ack must remain
+idempotent on every replica; version-guarded leader reports can return 409 after
+a lost successful reply and reconcile on their next tick. Retrying a timestamp
+allocation may consume an unused value, preserving monotonicity. Exhaustion is
+an unknown outcome; existing status resolution and intent preservation still
+apply. Independently writable clusters are not valid fallback endpoints.
 
 MVCC version and terminal-decision garbage collection are deferred until snapshot and retry horizons are defined. Track their growth during evaluation.

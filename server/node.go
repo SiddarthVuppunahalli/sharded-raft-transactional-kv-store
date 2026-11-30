@@ -47,7 +47,8 @@ type Config struct {
 	RequestTimeout     time.Duration
 	HTTPListenAddr     string                    // "" = no HTTP range API
 	HTTPPeers          map[uint64]string         // node id -> advertised HTTP host:port
-	MetadataURL        string                    // metadata service base URL; "" = do not report leaders
+	MetadataURL        string                    // preferred metadata URL; reporting disabled when both URL options are empty
+	MetadataURLs       []string                  // optional replicas of the same metadata cluster
 	DataDir            string                    // "" = in-memory; otherwise Pebble per range under this dir
 	StateMachine       StateMachine              // nil = in-memory map (ignored when DataDir is set)
 	Txn                TxnHandler                // nil = Txn returns UNIMPLEMENTED
@@ -57,13 +58,14 @@ type Config struct {
 }
 
 type Node struct {
-	cfg       Config
-	manager   *multiraft.Manager
-	transport *transport.GRPCTransport
-	sm        StateMachine
-	applied   chan multiraft.Applied
-	grpc      *grpc.Server
-	txns      *transactionRuntime
+	cfg         Config
+	manager     *multiraft.Manager
+	transport   *transport.GRPCTransport
+	sm          StateMachine
+	applied     chan multiraft.Applied
+	grpc        *grpc.Server
+	txns        *transactionRuntime
+	metadataAPI *transactions.MetadataEndpoints
 
 	storages []*multiraft.PebbleStorage
 	groupsWG sync.WaitGroup
@@ -86,7 +88,15 @@ type applyResult struct {
 }
 
 func NewNode(cfg Config) (*Node, error) {
-	if cfg.EnableTransactions && (cfg.DataDir == "" || cfg.MetadataURL == "" || cfg.Txn != nil || cfg.Participant != nil) {
+	var metadataAPI *transactions.MetadataEndpoints
+	var err error
+	if cfg.MetadataURL != "" || len(cfg.MetadataURLs) != 0 {
+		metadataAPI, err = transactions.NewMetadataEndpoints(cfg.MetadataURL, cfg.MetadataURLs, cfg.MetadataHTTPClient)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cfg.EnableTransactions && (cfg.DataDir == "" || metadataAPI == nil || cfg.Txn != nil || cfg.Participant != nil) {
 		return nil, fmt.Errorf("transaction mode requires persistent data, metadata URL, and no custom transaction handlers")
 	}
 	var nonce [16]byte
@@ -101,6 +111,7 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	n := &Node{
 		cfg:          cfg,
+		metadataAPI:  metadataAPI,
 		manager:      multiraft.NewManager(),
 		sm:           cfg.StateMachine,
 		applied:      make(chan multiraft.Applied, 1024),
@@ -244,9 +255,9 @@ func (n *Node) Serve(ctx context.Context) error {
 		}()
 		log.Printf("node %d HTTP range API on %s", n.cfg.NodeID, n.cfg.HTTPListenAddr)
 	}
-	if n.cfg.MetadataURL != "" {
-		go newLeaderReporter(n, n.cfg.MetadataURL).run(ctx)
-		log.Printf("node %d reporting range leadership to %s", n.cfg.NodeID, n.cfg.MetadataURL)
+	if n.metadataAPI != nil {
+		go newLeaderReporter(n).run(ctx)
+		log.Printf("node %d reporting range leadership to configured metadata endpoints", n.cfg.NodeID)
 	}
 	log.Printf("node %d serving on %s with %d ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.cfg.Ranges), n.cfg.Peers)
 	return n.grpc.Serve(lis)

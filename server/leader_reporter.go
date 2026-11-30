@@ -1,14 +1,13 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
-	"strings"
 	"time"
+
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 )
 
 // leaderReporter keeps the metadata service's leader record current: when
@@ -17,9 +16,8 @@ import (
 // crashed leader, which can never answer not_leader.
 type leaderReporter struct {
 	n        *Node
-	baseURL  string
 	interval time.Duration
-	hc       *http.Client
+	metadata *transactions.MetadataEndpoints
 }
 
 type metadataRanges struct {
@@ -64,18 +62,16 @@ func (r *leaderReporter) reconcile(ctx context.Context) error {
 			if mr.ID != rid || mr.LeaderID == r.n.cfg.NodeID {
 				continue
 			}
-			body, _ := json.Marshal(map[string]any{
+			body := map[string]any{
 				"type": "set_leader", "expectedVersion": snap.Version, "rangeId": rid, "leaderId": r.n.cfg.NodeID,
-			})
-			status, err := r.post(ctx, "/api/metadata/commands", body)
-			if err != nil {
-				return err
 			}
-			if status == http.StatusConflict {
+			err := r.metadata.Request(ctx, "/api/metadata/commands", body, nil)
+			var httpErr *transactions.MetadataHTTPError
+			if errors.As(err, &httpErr) && httpErr.Status == http.StatusConflict {
 				return nil // version moved; retry on the next tick with fresh state
 			}
-			if status >= 300 {
-				return fmt.Errorf("set_leader range %d: http %d", rid, status)
+			if err != nil {
+				return err
 			}
 			log.Printf("leader reporter: metadata now lists node %d as leader of range %d", r.n.cfg.NodeID, rid)
 			return nil // one change per tick: each bumps the version
@@ -85,30 +81,11 @@ func (r *leaderReporter) reconcile(ctx context.Context) error {
 }
 
 func (r *leaderReporter) ranges(ctx context.Context) (*metadataRanges, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+"/api/metadata/ranges", nil)
-	resp, err := r.hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET ranges: http %d", resp.StatusCode)
-	}
 	var out metadataRanges
-	return &out, json.NewDecoder(resp.Body).Decode(&out)
+	err := r.metadata.Request(ctx, "/api/metadata/ranges", nil, &out)
+	return &out, err
 }
 
-func (r *leaderReporter) post(ctx context.Context, path string, body []byte) (int, error) {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, r.baseURL+path, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := r.hc.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	resp.Body.Close()
-	return resp.StatusCode, nil
-}
-
-func newLeaderReporter(n *Node, baseURL string) *leaderReporter {
-	return &leaderReporter{n: n, baseURL: strings.TrimRight(baseURL, "/"), interval: 300 * time.Millisecond, hc: &http.Client{Timeout: 2 * time.Second}}
+func newLeaderReporter(n *Node) *leaderReporter {
+	return &leaderReporter{n: n, metadata: n.metadataAPI, interval: 300 * time.Millisecond}
 }

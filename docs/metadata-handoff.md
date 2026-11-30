@@ -124,6 +124,12 @@ separate, consistent set of six `*-txn-data` volumes and retains older volumes.
 Keep the transaction-mode setting when restarting those volumes. Restore metadata
 and KV volumes from a consistent cluster checkpoint, not independently reset data.
 
-The configured metadata URL remains one availability dependency. A redundant
-service address or endpoint failover is still required to survive loss of that
-specific endpoint while the other metadata replicas remain alive.
+KV nodes now accept `KV_METADATA_URLS` (comma-separated replica base URLs) alongside
+the existing preferred `KV_METADATA_URL`. These replicas MUST belong to the same
+metadata Raft cluster, forward to its leader and use quorum reads; a stale local
+read or independent timestamp counter is not sufficient. No new journal fields
+are required for endpoint failover. Identical Begin/Decide/Ack retries may arrive
+through different replicas after a lost reply. Return HTTP 502/503/504 for
+temporary forwarding/quorum unavailability; 400/409 remain application errors,
+and 404 means an unknown transaction, never evidence of an abort. Each replica's
+base URL must expose the same API paths, including any `/be` reverse-proxy prefix.

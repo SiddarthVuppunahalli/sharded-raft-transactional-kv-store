@@ -23,7 +23,7 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 5. [x] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
    - HTTP and gRPC paths use MVCC in transaction mode; read-only participants and partial cross-range commit resolution are tested. Legacy volume migration is not implemented; transaction mode rejects unversioned records.
 6. [x] Docker services and persistent volumes; three metadata replicas; observed startup/readiness and restart recovery.
-   - Six-container deployment and KV/metadata persistence checks passed. Endpoint failover and abandoned-PENDING takeover remain incomplete.
+   - Six-container deployment, metadata endpoint failover and KV/metadata persistence checks passed. Abandoned-PENDING takeover remains incomplete.
 7. [ ] Cross-range bank test, concurrent conflict test, coordinator crash windows, participant crashes, partitions, and restored volumes.
 8. [ ] Cloud deployment recommendation and reproducible demo instructions.
 
@@ -127,3 +127,85 @@ PASS means the smoke suite's audited correctness/recovery checks passed. It does
 not imply uninterrupted request availability, precise election-time measurement,
 full crash-window coverage, restoration from a backup, or automatic takeover of
 abandoned PENDING transactions. No scripts or raw run results are tracked by Git.
+
+## Metadata endpoint failover checkpoint
+
+`KV_METADATA_URLS` / `--metadata-urls` now supplies replicas of the same metadata
+cluster, retaining the existing preferred URL option. A shared client remembers
+the last successful endpoint for timestamp/range lookups, journal operations,
+participant decision checks, terminal recovery and leadership reporting. Each
+call tries each endpoint once on transport errors or HTTP 502/503/504, bounded
+by attempt limits and the caller's remaining deadline. Other HTTP errors and
+invalid successful responses fail closed. Identical journal IDs/payloads survive
+replay; lost timestamp allocations may leave harmless gaps. PENDING recovery
+semantics are unchanged.
+
+Validation in the assistant session:
+
+- `go test ./transactions ./multiraft -count=1 -timeout=90s`: passed.
+- `go test ./server ./client -run 'TestPublic|TestParticipantRPC|TestTransactionMode|TestTxnClient|TestEmbedded|TestMetadata' -count=1 -timeout=90s`: passed.
+- `go vet ./...`, Compose configuration, `git diff --check`, and twelve local
+  runner regression checks: passed.
+- Coverage includes a silent primary with a short deadline, cancellation,
+  endpoint rotation/concurrent use, lost Begin/Decide/Ack replies, timestamp
+  gaps, malformed/application errors, cross-range commits and MVCC reads while
+  the front endpoint is down, and leadership reporting/version conflicts.
+
+The overlay configures all three metadata replicas. The ignored runner adds
+`metadata-front-crash`: kill the front service, allocate a timestamp through a
+survivor, and require newly begun transactions above that barrier to be committed
+and fully acknowledged before healing, alongside bank invariant checks. Full Go
+tests/vet and rebuilding can be requested in the same invocation. This Docker
+case passed after the metadata quorum fix described below; scripts/results remain
+ignored. The port-18080 HTTP router
+itself still needs a redundant entry point for host-side HTTP availability.
+Abandoned-PENDING takeover, topology fencing, backup restoration and race checks
+remain separate unfinished gates. Git writes and Docker engine access are still
+denied to the assistant; create the logical commit after user-terminal validation.
+
+The first user-terminal failover attempt passed full `go test ./...` and vet and
+rebuilt the cluster. It killed the front metadata container, then stopped on the
+first survivor timestamp probe's HTTP 504 roughly seven seconds later. Cleanup
+restarted the front service. The bank run was interrupted before producing a
+final report; the two persistence cases did not run. This is not a failover pass
+or an observed balance violation. Local runner v5 now retries transient probe
+failures through both survivors within an 18-second budget, retains the demand
+for new fully acknowledged commits before healing, and lets the workload settle
+after restoration even on a probe failure. No production code was changed for
+this runner correction; a fresh Docker run is still required.
+
+The next attempt exhausted the 18-second survivor probe budget with HTTP 503.
+Its completed bank report had 35 completed attempts (17 aborted), 8 deadline
+errors, 17 audits and zero violations; completions paused during the front outage
+and resumed after restoration. Both persistence cases were skipped. Endpoint
+failover was a failed Docker gate at that checkpoint, despite audited correctness.
+
+Investigation found that Python metadata elections and replication waited for
+every peer's RPC, including slow DNS/connect calls to a dead minority. A new
+deterministic regression reproduces this against the original implementation.
+Metadata Raft now returns after a fresh majority, with a bounded round deadline
+and at most one in-flight RPC per peer. Busy/late replies cannot satisfy later
+read barriers or votes, and late higher terms still fence the old leader.
+Commit notifications propagate on the next heartbeat/round. All 11 metadata
+tests pass, including three new quorum regressions and the existing real HTTP
+journal/leader-failure tests. No storage format or journal API changed.
+
+## Validated failover and persistence checkpoint
+
+The subsequent user-terminal run on November 30 rebuilt the cluster, passed all
+11 metadata transaction/Raft tests, and passed all three selected Docker cases:
+
+| Scenario | Observed result |
+|---|---|
+| Front metadata endpoint killed | The configured `metadata` container stayed down for roughly 13 seconds. Through a survivor, the runner allocated timestamp barrier 2903 after the kill, then observed 69 newly begun COMMITTED transactions with full participant acknowledgments before healing. These include read-only transactions, not 69 bank transfers. |
+| Bank during the fault | Four workers, ten accounts, 61.8 seconds; 149 completed transfer attempts including 61 aborts, 0 request errors, 62 audits, 0 violations, `correctness: OK`. All balances totaled 1000 after healing. |
+| All KV nodes restarted | All ten before/after balances matched exactly; total remained 1000. |
+| All metadata replicas restarted | The selected committed record, hash, participant set and acknowledgments matched exactly; timestamp increased from 3423 to 3436; balances were preserved. |
+
+This validates observed transaction progress without the configured front
+metadata endpoint and subsequent restart persistence. It does not establish
+uninterrupted availability for all fault windows, HTTP-router redundancy,
+abandoned-PENDING takeover, topology fencing, backup restoration, or the race
+gate. No live teammate endpoint was validated. Raw results and local runners
+remain ignored. The tested changes are ready for separate metadata-quorum and
+Go-client/deployment commits; Git writes remain blocked in the assistant session.
