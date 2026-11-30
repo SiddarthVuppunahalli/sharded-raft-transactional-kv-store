@@ -15,19 +15,24 @@ import (
 // Wait for the actual durable application, not merely acceptance of a proposal.
 func proposeTransaction(t *testing.T, group *Group, id string, command TransactionCommand) Applied {
 	t.Helper()
+	return proposeAndWait(t, group, Command{Op: "txn", ReqID: id, Transaction: &command})
+}
+
+func proposeAndWait(t *testing.T, group *Group, command Command) Applied {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := group.Propose(ctx, Command{Op: "txn", ReqID: id, Transaction: &command}); err != nil {
+	if err := group.Propose(ctx, command); err != nil {
 		t.Fatal(err)
 	}
 	for {
 		select {
 		case applied := <-group.Applied():
-			if applied.Command.ReqID == id {
+			if applied.Command.ReqID == command.ReqID {
 				return applied
 			}
 		case <-ctx.Done():
-			t.Fatalf("participant command %q did not apply", id)
+			t.Fatalf("participant command %q did not apply", command.ReqID)
 		}
 	}
 }

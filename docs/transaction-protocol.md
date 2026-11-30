@@ -2,7 +2,7 @@
 
 ## Current checkpoint
 
-Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go code supplies a deterministic per-range MVCC state machine, low-level coordinator protocol, recovery of terminal decisions and HTTP journal adapter. Internal participant commands are now dispatched through range Raft to synced Pebble checkpoints. Public gRPC transaction handling, snapshot read barriers and ordinary-write integration remain open. This is not yet a working distributed transaction service.
+Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go code supplies a deterministic per-range MVCC state machine, low-level coordinator protocol, recovery of terminal decisions and HTTP journal adapter. Internal participant commands are dispatched through range Raft to synced Pebble checkpoints. Ordered snapshot reads and metadata-based intent resolution now have an embedded Node adapter. Public gRPC transaction handling and ordinary-write integration remain open. This is not yet a working distributed transaction service.
 
 ## Internal metadata API
 
@@ -37,9 +37,17 @@ PENDING records are deliberately not automatically aborted: recovery may race an
 
 On restart, Raft's `Applied` floor is the last durable participant checkpoint. All earlier ordinary commands were already persisted sequentially by the same loop. Later ordinary commands may replay using their existing idempotent put/delete semantics; participant commands below the checkpoint never replay. This is a participant checkpoint floor, not a durable applied index for every ordinary entry. A future unified state machine must preserve these ordering guarantees. Raft entries are synced before HardState, then outbound messages and application. Peer transport failures report unreachable peers rather than terminate the range loop.
 
-Existing ordinary writes still bypass MVCC. Full-state checkpoints are a correctness starting point, not an incremental storage or performance design. Participant completion decisions must come from the metadata journal; this internal command layer does not authenticate them. Public RPC routing, metadata validation and snapshot read resolution remain required before exposing transactions.
+Existing ordinary writes still bypass MVCC. Full-state checkpoints are a correctness starting point, not an incremental storage or performance design. Participant completion decisions must come from the metadata journal; this internal command layer does not authenticate them. Public RPC routing and metadata validation at the participant RPC boundary remain required before exposing transactions.
 
-Snapshot reads need a quorum barrier and resolution of relevant intents through metadata. Read results must be captured at their ordered apply point. Single-key writes must use the same conflict/timestamp rules. Otherwise ordinary PUTs can violate transaction snapshots. Both HTTP and gRPC paths need this integration.
+## Snapshot read contract
+
+`snapshot` commands carry a key and nonzero metadata-issued timestamp. They go through the range Raft log, providing a quorum barrier. The apply loop reads MVCC state and captures the result in `Applied.Snapshot` before applying any later command. This is deliberately separate from ordinary `get`. Calling `PebbleStorage.ReadSnapshot` directly is only a local read and supplies no barrier. Snapshot values are cloned, and unresolved reads contain only blocking intent IDs/start timestamps; they expose no value. Intents starting after the snapshot do not block it.
+
+`Node.Prepare`, `Node.Finish` and `Node.ReadSnapshot` implement embedded participant operations, waiting for actual local application. Callers must address a hosted range. These methods do not register new network RPCs. Node proposal correlation IDs use a random process prefix plus a counter so replayed log entries cannot complete new requests after restart. This correlation ID is distinct from the stable client transaction ID still needed in the public protobuf.
+
+`transactions.SnapshotReader` queries metadata for blocking intents. It validates the intent ID, start timestamp, participant membership, status and commit timestamp, then replicates the explicit COMMITTED/ABORTED decision through `Finish` before issuing a fresh ordered read. A commit timestamp later than the requested snapshot still yields the older visible version. Pending/missing/unavailable metadata causes retries until caller cancellation, preserving prepared intents. A mismatched decision fails the read; a Finish error returns an unresolved error for the caller to retry. Metadata calls run outside the Raft apply loop. Resolution does not acknowledge journal delivery; coordinator recovery can idempotently redeliver and acknowledge later.
+
+Single-key writes must still use the same conflict/timestamp rules. Otherwise ordinary PUTs can violate transaction snapshots. Both HTTP and gRPC paths need this integration. Never supply invented snapshot timestamps: the future public handler must obtain them from metadata's ordered timestamp service.
 
 Before wiring public `Txn`, add a stable client-generated transaction ID to the protobuf and preserve it across retries. The existing request has no idempotency key: losing a commit response must not cause the client to execute the transaction again with a different ID.
 

@@ -5,6 +5,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/api/kvpb"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transport"
 )
 
@@ -63,22 +65,28 @@ type Node struct {
 	storages []*multiraft.PebbleStorage
 	groupsWG sync.WaitGroup
 
-	reqSeq  atomic.Uint64
-	pmu     sync.Mutex
-	pending map[string]chan applyResult
+	reqSeq    atomic.Uint64
+	reqPrefix string
+	pmu       sync.Mutex
+	pending   map[string]chan applyResult
 
 	amu          sync.RWMutex
 	appliedIndex map[uint64]uint64
 }
 
 type applyResult struct {
-	value []byte
-	found bool
-	index uint64
-	err   error
+	value    []byte
+	found    bool
+	index    uint64
+	err      error
+	snapshot *transactions.ReadResult
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("create request correlation prefix: %w", err)
+	}
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = 2 * time.Second
 	}
@@ -92,6 +100,7 @@ func NewNode(cfg Config) (*Node, error) {
 		applied:      make(chan multiraft.Applied, 1024),
 		pending:      make(map[string]chan applyResult),
 		appliedIndex: make(map[uint64]uint64),
+		reqPrefix:    fmt.Sprintf("%d-%x", cfg.NodeID, nonce),
 	}
 	tr, err := transport.New(cfg.NodeID, cfg.Peers, n.manager)
 	if err != nil {
@@ -227,7 +236,7 @@ func (n *Node) applyLoop(ctx context.Context) {
 		case a := <-n.applied:
 			var value []byte
 			var found bool
-			if a.Command.Op != "txn" {
+			if a.Command.Op != "txn" && a.Command.Op != "snapshot" {
 				value, found = n.sm.Apply(a.RangeID, a.Index, a.Command)
 			}
 			n.amu.Lock()
@@ -241,7 +250,7 @@ func (n *Node) applyLoop(ctx context.Context) {
 			delete(n.pending, a.Command.ReqID)
 			n.pmu.Unlock()
 			if ok {
-				ch <- applyResult{value: value, found: found, index: a.Index, err: a.Err}
+				ch <- applyResult{value: value, found: found, index: a.Index, err: a.Err, snapshot: a.Snapshot}
 			}
 		}
 	}
@@ -257,10 +266,16 @@ func (n *Node) propose(ctx context.Context, cmd multiraft.Command) (applyResult,
 	if err != nil {
 		return applyResult{}, nil, err
 	}
+	return n.proposeGroup(ctx, g, cmd)
+}
+
+// proposeGroup also supports participant decisions addressed by range ID,
+// which need not contain a routing key.
+func (n *Node) proposeGroup(ctx context.Context, g *multiraft.Group, cmd multiraft.Command) (applyResult, *multiraft.Group, error) {
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.RequestTimeout)
 	defer cancel()
 
-	cmd.ReqID = fmt.Sprintf("%d-%d", n.cfg.NodeID, n.reqSeq.Add(1))
+	cmd.ReqID = fmt.Sprintf("%s-%d", n.reqPrefix, n.reqSeq.Add(1))
 	ch := make(chan applyResult, 1)
 	n.pmu.Lock()
 	n.pending[cmd.ReqID] = ch

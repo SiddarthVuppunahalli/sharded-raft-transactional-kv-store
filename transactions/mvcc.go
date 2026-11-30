@@ -48,6 +48,18 @@ type Value struct {
 	Found bool
 }
 
+type IntentRef struct {
+	ID    string
+	Start uint64
+}
+
+// ReadResult is captured at the range's ordered apply point. Blocking intents
+// identify the journal records a resolver must consult before retrying.
+type ReadResult struct {
+	Value    Value
+	Blocking []IntentRef
+}
+
 // State belongs to one range. Calls must be serialized by its Raft apply loop.
 // Keep all terminal outcomes until a safe retry/GC horizon is implemented.
 type State struct {
@@ -89,19 +101,31 @@ func (s *State) visible(key string, snapshot uint64) Value {
 // Read never guesses an intent's outcome. Its caller queries metadata and
 // replicates the known outcome, or retries if it remains pending/unavailable.
 func (s *State) Read(key string, snapshot uint64) (Value, error) {
-	if snapshot == 0 {
-		return Value{}, fmt.Errorf("snapshot timestamp is required")
+	result, err := s.ReadSnapshot(key, snapshot)
+	return result.Value, err
+}
+
+func (s *State) ReadSnapshot(key string, snapshot uint64) (ReadResult, error) {
+	if key == "" || snapshot == 0 {
+		return ReadResult{}, fmt.Errorf("key and snapshot timestamp are required")
 	}
+	var result ReadResult
 	for _, in := range s.Intents {
 		if in.Start <= snapshot {
 			for _, w := range in.Writes {
 				if w.Key == key {
-					return Value{}, ErrUnresolved
+					result.Blocking = append(result.Blocking, IntentRef{ID: in.ID, Start: in.Start})
+					break
 				}
 			}
 		}
 	}
-	return s.visible(key, snapshot), nil
+	if len(result.Blocking) > 0 {
+		sort.Slice(result.Blocking, func(i, j int) bool { return result.Blocking[i].ID < result.Blocking[j].ID })
+		return result, ErrUnresolved
+	}
+	result.Value = s.visible(key, snapshot)
+	return result, nil
 }
 
 // Prepare is all-or-nothing. Even failed guards never leave partial locks.

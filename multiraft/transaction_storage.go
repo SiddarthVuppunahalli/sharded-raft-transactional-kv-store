@@ -11,6 +11,18 @@ import (
 
 var transactionCheckpointKey = []byte("txn/checkpoint")
 
+// ReadSnapshot reads local MVCC state. Group invokes it while applying a
+// replicated snapshot command; direct calls alone do not provide a quorum barrier.
+func (s *PebbleStorage) ReadSnapshot(key string, snapshot uint64) (transactions.ReadResult, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	state, _, err := s.loadTransactionStateLocked()
+	if err != nil {
+		return transactions.ReadResult{}, err
+	}
+	return state.ReadSnapshot(key, snapshot)
+}
+
 // TransactionCommand is an internal participant command. Its decision must come
 // from the durable metadata journal; this store does not authenticate decisions.
 type TransactionCommand struct {

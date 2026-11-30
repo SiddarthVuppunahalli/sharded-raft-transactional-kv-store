@@ -9,6 +9,8 @@ type Command struct {
 	Op    string `json:"op"`
 	Key   string `json:"key"`
 	Value []byte `json:"value,omitempty"`
+	// Snapshot is the metadata-issued timestamp for an internal snapshot read.
+	Snapshot uint64 `json:"snapshot,omitempty"`
 	// Transaction carries an internal participant operation when Op is "txn".
 	Transaction *TransactionCommand `json:"transaction,omitempty"`
 	// ReqID lets the proposing node match a committed entry back to the

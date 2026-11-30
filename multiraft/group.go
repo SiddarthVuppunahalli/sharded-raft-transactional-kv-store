@@ -2,6 +2,7 @@ package multiraft
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -69,7 +70,8 @@ type Applied struct {
 	Term    uint64
 	Command Command
 	// Err is a deterministic transaction rejection, not a Raft/storage failure.
-	Err error
+	Err      error
+	Snapshot *transactions.ReadResult
 }
 
 // Group owns exactly one Raft state machine and therefore one independent log
@@ -237,6 +239,16 @@ func (g *Group) Propose(ctx context.Context, command Command) error {
 	if command.Transaction != nil {
 		return fmt.Errorf("transaction payload requires txn operation")
 	}
+	if command.Op == "snapshot" {
+		if command.Snapshot == 0 {
+			return fmt.Errorf("snapshot timestamp is required")
+		}
+		if _, ok := g.storage.(interface {
+			ReadSnapshot(string, uint64) (transactions.ReadResult, error)
+		}); !ok {
+			return fmt.Errorf("range %d requires MVCC storage", g.descriptor.ID)
+		}
+	}
 	if command.Key == "" {
 		return fmt.Errorf("command key must not be empty")
 	}
@@ -322,6 +334,7 @@ func (g *Group) handleReady(ctx context.Context, ready raft.Ready) error {
 			return fmt.Errorf("decode committed command at index %d: %w", entry.Index, err)
 		}
 		var result error
+		var snapshot *transactions.ReadResult
 		if command.Op == "txn" {
 			participant, ok := g.storage.(interface {
 				ApplyTransaction(uint64, TransactionCommand) (error, error)
@@ -334,13 +347,25 @@ func (g *Group) handleReady(ctx context.Context, ready raft.Ready) error {
 			if err != nil {
 				return fmt.Errorf("persist range %d participant at index %d: %w", g.descriptor.ID, entry.Index, err)
 			}
+		} else if command.Op == "snapshot" {
+			reader, ok := g.storage.(interface {
+				ReadSnapshot(string, uint64) (transactions.ReadResult, error)
+			})
+			if !ok {
+				return fmt.Errorf("range %d cannot apply snapshot read", g.descriptor.ID)
+			}
+			read, err := reader.ReadSnapshot(command.Key, command.Snapshot)
+			if err != nil && !errors.Is(err, transactions.ErrUnresolved) {
+				return fmt.Errorf("read range %d snapshot at index %d: %w", g.descriptor.ID, entry.Index, err)
+			}
+			snapshot, result = &read, err
 		} else if stateMachine, ok := g.storage.(interface{ Apply(Command) error }); ok {
 			if err := stateMachine.Apply(command); err != nil {
 				return fmt.Errorf("apply range %d command at index %d: %w", g.descriptor.ID, entry.Index, err)
 			}
 		}
 		select {
-		case g.applied <- Applied{RangeID: g.descriptor.ID, Index: entry.Index, Term: entry.Term, Command: command, Err: result}:
+		case g.applied <- Applied{RangeID: g.descriptor.ID, Index: entry.Index, Term: entry.Term, Command: command, Err: result, Snapshot: snapshot}:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
