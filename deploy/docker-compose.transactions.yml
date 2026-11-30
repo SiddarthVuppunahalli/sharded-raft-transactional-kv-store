@@ -20,35 +20,41 @@ x-metadata: &metadata
 
 services:
   kv1:
-    volumes: [kv1-data:/data]
+    environment:
+      KV_TRANSACTIONS: "true"
+    volumes: [kv1-txn-data:/data]
   kv2:
-    volumes: [kv2-data:/data]
+    environment:
+      KV_TRANSACTIONS: "true"
+    volumes: [kv2-txn-data:/data]
   kv3:
-    volumes: [kv3-data:/data]
+    environment:
+      KV_TRANSACTIONS: "true"
+    volumes: [kv3-txn-data:/data]
   metadata:
     <<: *metadata
     environment:
       <<: *metadata-env
       METADATA_NODE_ID: "1"
-    volumes: [metadata1-data:/data]
+    volumes: [metadata1-txn-data:/data]
     ports: ["127.0.0.1:18080:8080"]
   metadata2:
     <<: *metadata
     environment:
       <<: *metadata-env
       METADATA_NODE_ID: "2"
-    volumes: [metadata2-data:/data]
+    volumes: [metadata2-txn-data:/data]
   metadata3:
     <<: *metadata
     environment:
       <<: *metadata-env
       METADATA_NODE_ID: "3"
-    volumes: [metadata3-data:/data]
+    volumes: [metadata3-txn-data:/data]
 
 volumes:
-  kv1-data:
-  kv2-data:
-  kv3-data:
-  metadata1-data:
-  metadata2-data:
-  metadata3-data:
+  kv1-txn-data:
+  kv2-txn-data:
+  kv3-txn-data:
+  metadata1-txn-data:
+  metadata2-txn-data:
+  metadata3-txn-data:

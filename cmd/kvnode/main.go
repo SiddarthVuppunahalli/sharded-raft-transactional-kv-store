@@ -42,6 +42,7 @@ func main() {
 	httpListen := flag.String("http-listen", env("KV_HTTP_LISTEN", ""), "HTTP range API listen address for the metadata router, e.g. :8080 (empty = disabled)")
 	httpPeers := flag.String("http-peers", env("KV_HTTP_PEERS", ""), "id=host:port HTTP addresses of all nodes (default: --peers hosts with the --http-listen port)")
 	metadataURL := flag.String("metadata-url", env("KV_METADATA_URL", ""), "metadata service base URL; when set, this node reports range leadership changes (set_leader)")
+	transactions := flag.Bool("transactions", env("KV_TRANSACTIONS", "false") == "true", "enable durable public transactions (requires metadata URL and data directory)")
 	timeout := flag.Duration("request-timeout", mustDur(env("KV_REQUEST_TIMEOUT", "2s")), "per-request raft commit timeout")
 	flag.Parse()
 
@@ -71,15 +72,16 @@ func main() {
 		}
 	}
 	node, err := server.NewNode(server.Config{
-		NodeID:         *id,
-		ListenAddr:     *listen,
-		Peers:          peerMap,
-		Ranges:         RangesFromSplits(*splits),
-		RequestTimeout: *timeout,
-		DataDir:        *dataDir,
-		HTTPListenAddr: *httpListen,
-		HTTPPeers:      httpPeerMap,
-		MetadataURL:    *metadataURL,
+		NodeID:             *id,
+		ListenAddr:         *listen,
+		Peers:              peerMap,
+		Ranges:             RangesFromSplits(*splits),
+		RequestTimeout:     *timeout,
+		DataDir:            *dataDir,
+		HTTPListenAddr:     *httpListen,
+		HTTPPeers:          httpPeerMap,
+		MetadataURL:        *metadataURL,
+		EnableTransactions: *transactions,
 	})
 	if err != nil {
 		log.Fatal(err)

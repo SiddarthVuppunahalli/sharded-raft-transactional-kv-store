@@ -19,7 +19,17 @@ docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml e
 
 Custom splits need matching range IDs. Named volumes survive container replacement, not host/disk loss. `down -v` intentionally deletes them.
 
-Metadata transaction logic runs in the metadata image. After integration, embed coordinators and participants in the existing Go kvnode image, using its gRPC surface. There is no standalone coordinator container yet because this checkpoint has no runnable coordinator service.
+Metadata transaction logic runs in the metadata image. Coordinators, participant RPCs and periodic terminal-decision recovery now run inside each Go kvnode when `KV_TRANSACTIONS=true`. The overlay enables this flag and uses separate `*-txn-data` volumes for all six replicas. Older volumes are retained; no data is migrated. Transaction mode refuses legacy unversioned KV records. Keep the mode enabled when reopening transaction volumes, and restore metadata/KV volumes consistently.
+
+The API contract for the teammate's hosted service is in `metadata-handoff.md`. `KV_METADATA_URL` includes `/be` for that deployment, whereas Compose uses the private metadata service URL. `KV_PEERS` must contain participant gRPC addresses reachable by the nodes; the public HTTPS metadata URL does not proxy those RPCs.
+
+After registration, run an initial bank smoke test (not yet executed in Docker here):
+
+```sh
+docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml run --rm tools kvbench --workload bank --duration 20s --concurrency 4 --accounts 10 --op-timeout 10s --out /results/transactions-bank.json
+```
+
+Inspect `results/transactions-bank.json`: require `correctness: "OK"`, nonzero audits, and actual transfer activity. SKIPPED/UNKNOWN and an idle workload are incomplete, even if the CLI exits zero. Use a new logical transaction ID for each audit, preserving IDs only for retries of the same operation; the Go client handles ID-less templates accordingly.
 
 The Go journal client and existing leader reporter currently target one metadata endpoint. Add endpoint failover or a redundant internal load balancer before claiming metadata availability when that endpoint dies.
 
@@ -42,6 +52,6 @@ Sources:
 
 ## Before deployment
 
-Complete Pebble/Raft participant integration, public APIs, request deduplication and abandoned-coordinator recovery. Pass cross-range bank tests with active transactions, crash-window tests, partitions and volume restoration. Confirm metadata endpoint failover, private access, backups and budget.
+Pass cross-range Docker bank tests with active transactions, crash-window tests, partitions and consistent volume restoration. Complete abandoned-coordinator takeover, topology fencing and metadata endpoint failover before claiming those availability cases. Confirm private access, backups and budget.
 
-Compose syntax was validated. Image build, restart and container fault tests were blocked by Docker engine availability at this checkpoint.
+Updated Compose syntax validates. Image build, restart and container fault tests remain blocked by Docker engine access in the assistant session.

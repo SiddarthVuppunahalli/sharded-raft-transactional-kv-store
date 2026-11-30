@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // HTTP range API used by the metadata router (Part 2). Contract agreed in
@@ -35,6 +38,7 @@ type executeRequest struct {
 	Key             string `json:"key"`
 	Value           string `json:"value"`
 	MetadataVersion int64  `json:"metadataVersion"`
+	RequestID       string `json:"requestId,omitempty"`
 }
 
 type executeResponse struct {
@@ -157,12 +161,26 @@ func (n *Node) handleExecute(w http.ResponseWriter, r *http.Request) {
 	if op == "put" {
 		cmd.Value = []byte(req.Value)
 	}
-	res, _, err := n.propose(r.Context(), cmd)
+	var res applyResult
+	var err error
+	if n.txns != nil {
+		if op == "get" {
+			var value transactions.Value
+			value, err = n.transactionalRead(r.Context(), req.Key, 0)
+			res.value, res.found = value.Value, value.Found
+		} else {
+			err = n.transactionalWrite(r.Context(), op, req.Key, []byte(req.Value), req.RequestID)
+		}
+	} else {
+		res, _, err = n.propose(r.Context(), cmd)
+	}
 	if err != nil {
 		switch {
+		case errors.Is(err, transactions.ErrConflict), status.Code(err) == codes.Aborted, status.Code(err) == codes.FailedPrecondition:
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "transaction_aborted", Detail: err.Error(), RangeID: req.RangeID})
 		case errors.Is(err, errNoLeader):
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "no_leader", Detail: err.Error(), RangeID: req.RangeID})
-		case errors.Is(err, context.DeadlineExceeded):
+		case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded:
 			writeJSON(w, http.StatusGatewayTimeout, errorResponse{Error: "timeout", Detail: "raft commit timed out; outcome unknown", RangeID: req.RangeID})
 		default:
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "unavailable", Detail: err.Error(), RangeID: req.RangeID})

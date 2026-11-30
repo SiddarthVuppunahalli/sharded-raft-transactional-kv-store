@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 )
 
 // Record is authoritative only after the metadata Raft command commits.
@@ -73,19 +74,42 @@ func (c *Coordinator) Commit(ctx context.Context, id string, requests map[uint64
 	if err != nil {
 		return Record{}, err
 	}
+	return c.CommitBegun(ctx, record, normalized)
+}
+
+// CommitBegun continues an already journaled request. The caller binds the
+// original request hash in Begin before reading/preparing.
+func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests map[uint64]Intent) (Record, error) {
+	ids := make([]uint64, 0, len(requests))
+	for id := range requests {
+		ids = append(ids, id)
+	}
+	if record.ID == "" || record.Start == 0 || !sameParticipants(ids, record.Participants) {
+		return Record{}, fmt.Errorf("participant request does not match begun transaction")
+	}
 	if record.Status != "PENDING" {
 		return record, c.deliver(ctx, record)
 	}
 	decision := "COMMITTED"
+	var wg sync.WaitGroup
+	var mu sync.Mutex
 	for _, rid := range ids {
-		in := normalized[rid]
-		in.Start = record.Start
-		if err = c.Participant.Prepare(ctx, rid, in); err != nil {
-			decision = "ABORTED"
-			break
-		}
+		rid := rid
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			in := requests[rid]
+			in.ID, in.Start = record.ID, record.Start
+			if err := c.Participant.Prepare(ctx, rid, in); err != nil {
+				mu.Lock()
+				decision = "ABORTED"
+				mu.Unlock()
+			}
+		}()
 	}
-	record, err = c.Journal.Decide(ctx, id, decision)
+	wg.Wait()
+	id := record.ID
+	record, err := c.Journal.Decide(ctx, id, decision)
 	if err != nil {
 		record, err = c.Journal.Get(ctx, id)
 		if err != nil {

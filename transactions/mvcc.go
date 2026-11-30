@@ -130,9 +130,11 @@ func (s *State) ReadSnapshot(key string, snapshot uint64) (ReadResult, error) {
 
 // Prepare is all-or-nothing. Even failed guards never leave partial locks.
 func (s *State) Prepare(in Intent) error {
-	if in.ID == "" || in.Start == 0 || len(in.Writes) == 0 {
-		return fmt.Errorf("ID, start and writes are required")
+	if in.ID == "" || in.Start == 0 {
+		return fmt.Errorf("ID and start are required")
 	}
+	// Read-only participants retain a durable empty intent so the same 2PC
+	// delivery/recovery protocol can finalize every journaled range.
 	if _, ok := s.Outcomes[in.ID]; ok {
 		return fmt.Errorf("transaction is already finalized")
 	}

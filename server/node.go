@@ -40,18 +40,20 @@ type TxnHandler interface {
 }
 
 type Config struct {
-	NodeID         uint64
-	ListenAddr     string
-	Peers          map[uint64]string // node id -> advertised address (includes self)
-	Ranges         []multiraft.RangeDescriptor
-	RequestTimeout time.Duration
-	HTTPListenAddr string                    // "" = no HTTP range API
-	HTTPPeers      map[uint64]string         // node id -> advertised HTTP host:port
-	MetadataURL    string                    // metadata service base URL; "" = do not report leaders
-	DataDir        string                    // "" = in-memory; otherwise Pebble per range under this dir
-	StateMachine   StateMachine              // nil = in-memory map (ignored when DataDir is set)
-	Txn            TxnHandler                // nil = Txn returns UNIMPLEMENTED
-	Participant    kvpb.TxnParticipantServer // nil = not registered
+	NodeID             uint64
+	ListenAddr         string
+	Peers              map[uint64]string // node id -> advertised address (includes self)
+	Ranges             []multiraft.RangeDescriptor
+	RequestTimeout     time.Duration
+	HTTPListenAddr     string                    // "" = no HTTP range API
+	HTTPPeers          map[uint64]string         // node id -> advertised HTTP host:port
+	MetadataURL        string                    // metadata service base URL; "" = do not report leaders
+	DataDir            string                    // "" = in-memory; otherwise Pebble per range under this dir
+	StateMachine       StateMachine              // nil = in-memory map (ignored when DataDir is set)
+	Txn                TxnHandler                // nil = Txn returns UNIMPLEMENTED
+	Participant        kvpb.TxnParticipantServer // nil = not registered
+	EnableTransactions bool                      // opt-in public coordinator and participant RPCs
+	MetadataHTTPClient *http.Client              // optional transport injection/custom timeout
 }
 
 type Node struct {
@@ -61,6 +63,7 @@ type Node struct {
 	sm        StateMachine
 	applied   chan multiraft.Applied
 	grpc      *grpc.Server
+	txns      *transactionRuntime
 
 	storages []*multiraft.PebbleStorage
 	groupsWG sync.WaitGroup
@@ -83,6 +86,9 @@ type applyResult struct {
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	if cfg.EnableTransactions && (cfg.DataDir == "" || cfg.MetadataURL == "" || cfg.Txn != nil || cfg.Participant != nil) {
+		return nil, fmt.Errorf("transaction mode requires persistent data, metadata URL, and no custom transaction handlers")
+	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, fmt.Errorf("create request correlation prefix: %w", err)
@@ -141,6 +147,14 @@ func NewNode(cfg Config) (*Node, error) {
 				return nil, err
 			}
 			n.storages = append(n.storages, st)
+			if cfg.EnableTransactions {
+				legacy, err := st.HasLegacyValues()
+				if err != nil || legacy {
+					n.manager.Stop()
+					n.closeStorages()
+					return nil, fmt.Errorf("range %d cannot enable transactions over unversioned data (legacy=%v): %v", desc.ID, legacy, err)
+				}
+			}
 			pebbleSM.byRange[desc.ID] = st
 			gc.Storage = st
 			restart, err := st.HasState()
@@ -163,6 +177,9 @@ func NewNode(cfg Config) (*Node, error) {
 			return nil, err
 		}
 	}
+	if cfg.EnableTransactions {
+		n.configureTransactions()
+	}
 	return n, nil
 }
 
@@ -184,6 +201,10 @@ func (n *Node) Serve(ctx context.Context) error {
 	}
 
 	n.transport.Start(ctx)
+	if n.txns != nil {
+		n.groupsWG.Add(1)
+		go n.txns.recover(ctx)
+	}
 	go n.applyLoop(ctx)
 	for _, g := range n.manager.Groups() {
 		g := g
@@ -201,6 +222,9 @@ func (n *Node) Serve(ctx context.Context) error {
 		n.grpc.Stop()
 		n.transport.Close()
 		n.groupsWG.Wait()
+		if n.txns != nil && n.txns.remote != nil {
+			n.txns.remote.Close()
+		}
 		n.closeStorages()
 	}()
 	if n.cfg.HTTPListenAddr != "" {

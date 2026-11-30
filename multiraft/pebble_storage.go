@@ -236,7 +236,25 @@ func (s *PebbleStorage) KVStats() (keys int, bytes int64, err error) {
 		keys++
 		bytes += int64(len(iter.Key())-len(kvPrefix)) + int64(len(iter.Value()))
 	}
-	return keys, bytes, iter.Error()
+	if err := iter.Error(); err != nil {
+		return 0, 0, err
+	}
+	state, _, err := s.loadTransactionStateLocked()
+	if err != nil {
+		return 0, 0, err
+	}
+	for key, versions := range state.Versions {
+		if len(versions) == 0 {
+			continue
+		}
+		latest := versions[len(versions)-1]
+		if latest.Deleted {
+			continue
+		}
+		keys++
+		bytes += int64(len(key) + len(latest.Value))
+	}
+	return keys, bytes, nil
 }
 
 func (s *PebbleStorage) Get(key string) ([]byte, bool, error) {

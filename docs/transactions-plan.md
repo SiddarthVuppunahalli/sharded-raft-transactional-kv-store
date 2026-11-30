@@ -18,9 +18,10 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 2. [x] Deterministic MVCC state machine: versions, tombstones, intents, first-committer-wins validation, idempotent terminal transitions; deterministic tests.
 3. [x] Pebble atomic batches and internal Raft participant integration; snapshot read barriers; tests with restart.
    - Durable participant dispatch, checkpoint restart floors and deterministic rejection results are implemented. Ordered snapshot commands capture MVCC values/blocking intents at apply. Embedded Node participant methods and a metadata decision resolver are tested. Public participant RPC registration belongs to the next API integration step.
-4. [ ] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, retries and recovery; register gRPC APIs.
-5. [ ] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
-   - Internal snapshot resolution is implemented; ordinary writes and public read integration remain open.
+4. [x] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, stable retry IDs and terminal recovery; register gRPC APIs.
+   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Automatic abandoned-PENDING takeover and topology fencing remain separate gaps.
+5. [x] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
+   - HTTP and gRPC paths use MVCC in transaction mode; read-only participants and partial cross-range commit resolution are tested. Legacy volume migration is not implemented; transaction mode rejects unversioned records.
 6. [ ] Docker services and persistent volumes; three metadata replicas; health/readiness and recovery lifecycle.
 7. [ ] Cross-range bank test, concurrent conflict test, coordinator crash windows, participant crashes, partitions, and restored volumes.
 8. [ ] Cloud deployment recommendation and reproducible demo instructions.
@@ -31,7 +32,7 @@ Run metadata unit and real multi-replica tests. Run Go state-machine tests, then
 
 ## Checkpoint
 
-The user validated checkpoint `c6d263f` locally: `go test ./transactions ./multiraft` passed, and all eight metadata tests passed, including the real three-replica leader-failure test. The full Go suite then passed locally for the Raft participant integration committed as `942f5b2`. Compose configuration validates. Low-level coordinator, terminal replay and HTTP journal adapter are implemented. Internal durable range participants and ordered snapshot reads are connected to Raft; public APIs remain open. Pending coordinator recovery requires a metadata-enforced ownership/lease design; no automatic timeout abort is claimed.
+The user validated metadata and the initial storage foundation, then the full Go suite for both `942f5b2` and snapshot checkpoint `e250080`. Public APIs and versioned single-key operations are now implemented against the chosen metadata contract (`metadata-handoff.md`). New end-to-end tests use in-memory gRPC, real Raft/Pebble and a metadata HTTP fixture; they do not validate the teammate's live endpoint or a Docker cluster. Pending coordinator takeover still requires a metadata-enforced ownership/lease design; no automatic timeout abort is claimed.
 
 ## Environment
 
@@ -42,3 +43,29 @@ The initial five logical commits were created by the user through `scripts/commi
 Validation of the new Raft integration: `go test ./transactions ./multiraft -timeout=90s` passed in the assistant session, including existing crash recovery and all new participant tests. `git diff --check` passed. The server tests compiled but failed to elect leaders under socket restrictions; the broader network-dependent run was stopped. `go test -race ./transactions ./multiraft` could not start because CGO is disabled. Run the full Go suite from the user's terminal before committing this integration; race and Docker gates remain outstanding.
 
 Snapshot-read checkpoint (after `942f5b2`): `go test ./transactions ./multiraft -timeout=90s` and `go test ./server -run TestEmbedded -count=1 -timeout=60s` passed in the assistant session. Coverage includes reads captured before later applies, metadata outages/pending outcomes, decision mismatch rejection, commits before/after the snapshot, abort resolution, cancellation preserving intents, and embedded Node reads after restart. Request correlation now uses a process nonce so old replayed reads cannot match new requests. Run the full Go suite locally before committing this checkpoint; public transaction APIs, ordinary-write semantics, race checks and Docker fault validation remain open.
+
+## Public API checkpoint after `e250080`
+
+The implementation now targets the selected metadata contract in
+`metadata-handoff.md`. Timestamp/routing/journal clients preserve reverse-proxy
+base paths and reject malformed records. Stable transaction IDs survive RPC
+retries, while ID-less audit templates start new transactions per call. Public
+participant RPCs validate metadata before preparing/finalizing; the coordinator
+fans out prepares and periodically recovers terminal delivery. Public one-shot
+GET results are fetched at the original snapshot after completing 2PC, allowing
+identical retries to resume their own PENDING prepares without deadlocking.
+HTTP/gRPC single-key writes use the same MVCC rules when transaction mode is on.
+
+Validation in the assistant session:
+
+- `go test ./transactions ./multiraft -count=1 -timeout=90s`: passed.
+- `go test ./server ./client -run 'TestPublic|TestParticipantRPC|TestTransactionMode|TestTxnClient|TestEmbedded' -count=1 -timeout=90s`: passed using in-memory gRPC, real range Raft/Pebble and a metadata HTTP fixture.
+- `go vet ./...`, `git diff --check`, updated Compose configuration and checkpoint script syntax: passed.
+- Cross-range transfers, lost decision responses, incomplete acknowledgments and recovery, immutable retry payloads, read-only transactions, pending-request resumption, interrupted phase-two delivery with read resolution, versioned single-key/HTTP writes, tombstones, snapshot retention, and legacy-data preservation are covered.
+
+No live metadata writes or Docker cluster run was performed. Full socket-based
+Go tests must still run in the user's terminal. Race testing needs a CGO toolchain.
+Docker bank/crash/partition/restore validation, endpoint failover, abandoned owner
+takeover, and split/move fencing remain outstanding. Use
+`scripts/commit-public-transactions-checkpoint.ps1` to run the local full suite
+and vet, then create three logical commits without pushing.

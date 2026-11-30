@@ -11,6 +11,20 @@ import (
 
 var transactionCheckpointKey = []byte("txn/checkpoint")
 
+// HasLegacyValues distinguishes unversioned data from MVCC checkpoints. There
+// is no safe timestamp-free migration of legacy values into historical snapshots.
+func (s *PebbleStorage) HasLegacyValues() (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	iter, err := s.db.NewIter(&pebble.IterOptions{LowerBound: kvPrefix, UpperBound: []byte("kv0")})
+	if err != nil {
+		return false, err
+	}
+	defer iter.Close()
+	found := iter.First()
+	return found, iter.Error()
+}
+
 // ReadSnapshot reads local MVCC state. Group invokes it while applying a
 // replicated snapshot command; direct calls alone do not provide a quorum barrier.
 func (s *PebbleStorage) ReadSnapshot(key string, snapshot uint64) (transactions.ReadResult, error) {
