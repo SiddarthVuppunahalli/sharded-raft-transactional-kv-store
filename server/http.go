@@ -92,6 +92,7 @@ type rangeMetadata struct {
 // HTTPHandler returns the HTTP range API for this node.
 func (n *Node) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
+	registerCrashInspection(mux, n)
 	mux.HandleFunc("/_range/execute", n.handleExecute)
 	mux.HandleFunc("/_range/stats", n.handleStats)
 	mux.HandleFunc("/_range/metadata", n.handleMetadata)

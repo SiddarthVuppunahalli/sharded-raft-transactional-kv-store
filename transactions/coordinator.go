@@ -88,7 +88,7 @@ func (c *Coordinator) Begin(ctx context.Context, id string, ids []uint64, hash s
 
 // Commit journals the full participant set before sending any prepare. Every
 // uncertain metadata write is resolved by querying the journal, never by guessing.
-// This low-level protocol is not the public snapshot-read Txn handler yet.
+// The public snapshot-read Txn handler also uses CommitBegun below.
 func (c *Coordinator) Commit(ctx context.Context, id string, requests map[uint64]Intent) (Record, error) {
 	if id == "" || len(requests) == 0 {
 		return Record{}, fmt.Errorf("transaction ID and participants required")
@@ -176,14 +176,20 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 			defer wg.Done()
 			in := requests[rid]
 			in.ID, in.Start = record.ID, record.Start
+			coordinatorCrashPoint("before-prepare", record, rid)
 			if err := c.Participant.Prepare(workCtx, rid, in); err != nil {
 				mu.Lock()
 				decision = "ABORTED"
 				mu.Unlock()
+			} else {
+				coordinatorCrashPoint("after-prepare", record, rid)
 			}
 		}()
 	}
 	wg.Wait()
+	if decision == "COMMITTED" {
+		coordinatorCrashPoint("after-prepared", record, 0)
+	}
 	id := record.ID
 	var err error
 	if workCtx.Err() != nil && ctx.Err() == nil {
@@ -205,6 +211,7 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 			return record, fmt.Errorf("decision outcome unresolved; recovery required")
 		}
 	}
+	coordinatorCrashPoint("after-decision", record, 0)
 	return record, c.deliver(ctx, record)
 }
 
@@ -254,6 +261,7 @@ func (c *Coordinator) deliver(ctx context.Context, r Record) error {
 			failures = append(failures, err)
 			continue
 		}
+		coordinatorCrashPoint("after-finish", r, rid)
 		if err := c.Journal.Ack(ctx, r.ID, rid); err != nil {
 			failures = append(failures, err)
 		}
@@ -271,7 +279,7 @@ func (c *Coordinator) Recover(ctx context.Context) error {
 	}
 	var failures []error
 	for _, r := range records {
-		if r.Status == "PENDING" {
+		if r.Status == "PENDING" || coordinatorCrashRecoveryPaused(r.ID) {
 			continue
 		}
 		if err := c.deliver(ctx, r); err != nil {
