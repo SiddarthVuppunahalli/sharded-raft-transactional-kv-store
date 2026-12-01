@@ -19,13 +19,13 @@ Base: `aeee2b2`. Target branch: `siddarth/distributed-transactions`.
 3. [x] Pebble atomic batches and internal Raft participant integration; snapshot read barriers; tests with restart.
    - Durable participant dispatch, checkpoint restart floors and deterministic rejection results are implemented. Ordered snapshot commands capture MVCC values/blocking intents at apply. Embedded Node participant methods, public participant RPCs and a metadata decision resolver are tested.
 4. [x] Coordinator: timestamp and routing clients, prepare fan-out, durable decisions, stable retry IDs and terminal recovery; register gRPC APIs.
-   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Owned PENDING expiry-abort recovery and static topology fencing passed their Docker regression/read-only audit gates. Physical migration and precisely instrumented public-coordinator crashes remain open. Ownership transfer to commit is not implemented.
+   - Opt-in runtime, typed metadata clients, public Txn/participant RPCs, per-range leader hints and periodic terminal delivery are implemented. Owned PENDING expiry-abort recovery, static topology fencing and four instrumented public-coordinator crash windows passed their Docker gates. Physical migration remains unsupported. Ownership transfer to commit is not implemented.
 5. [x] Route single-key writes through transaction semantics; resolve intents on snapshot reads.
    - HTTP and gRPC paths use MVCC in transaction mode; read-only participants and partial cross-range commit resolution are tested. Legacy volume migration is not implemented; transaction mode rejects unversioned records.
 6. [x] Docker services and persistent volumes; three metadata replicas; observed startup/readiness and restart recovery.
    - Six-container deployment, metadata endpoint failover, owned abandonment recovery and KV/metadata persistence checks passed.
-7. [ ] Cross-range bank test, concurrent conflict test, coordinator crash windows, participant crashes, partitions, and restored volumes.
-8. [ ] Cloud deployment recommendation and reproducible demo instructions.
+7. [x] Bounded cross-range bank/conflict, four instrumented coordinator crash windows, observed KV/metadata failures, partition, restart and backup/restore gates. Exhaustive interleavings and race-detector validation remain separate gaps.
+8. [ ] Reproducible demo instructions and final evaluation/report. Local Compose/cloud deployment recommendations are documented; hosted deployment is conditional on the demo requirements.
 
 ## Validation gates
 
@@ -33,7 +33,7 @@ Run metadata unit and real multi-replica tests. Run Go state-machine tests, then
 
 ## Checkpoint
 
-Public APIs and versioned single-key operations are implemented against the chosen metadata contract (`metadata-handoff.md`). Local and user-run Docker checks now cover terminal recovery, owned-PENDING expiry aborts, metadata endpoint failover, static topology bindings and restart persistence. Metadata quorum decisions fence abandoned owners; local timeouts never imply abort. The topology audit is read-only, and physical online splits/moves remain unsupported. Live teammate integration, exact public-coordinator crash windows, backup restoration and race checks remain open. Detailed historical checkpoints and their validation boundaries follow below.
+Public APIs and versioned single-key operations are implemented against the chosen metadata contract (`metadata-handoff.md`). Local and user-run Docker checks now cover terminal recovery, owned-PENDING expiry aborts, metadata endpoint failover, static topology bindings and restart persistence. Metadata quorum decisions fence abandoned owners; local timeouts never imply abort. The topology audit is read-only, and physical online splits/moves remain unsupported. Cold backup restoration passed its separate Docker gate. Four instrumented public-coordinator crash windows passed their isolated Docker gate. Live teammate integration, exhaustive crash interleavings and race checks remain open. Detailed historical checkpoints and their validation boundaries follow below.
 
 Subsequent user-run Docker validation passed the baseline, observed leader crash,
 KV network isolation, metadata-peer crash and KV/metadata restart cases described
@@ -366,3 +366,59 @@ Host/disk-loss recovery also
 requires retaining the exact Docker images separately. This cold clone tool does
 not implement online backup, source cutover, physical migration, exhaustive
 prepared-intent/public-coordinator crash windows or race-detector validation.
+
+## Public coordinator crash-window implementation checkpoint
+
+A test-only `txncrashtest` build adds barriers after one prepare, all prepares,
+the durable decision and the first participant Finish (before acknowledgment).
+Ordinary builds contain no file-based fault control or raw inspection endpoint.
+The ignored runner's `coordinator-crash-windows` scenario captures a fresh cold
+backup, resumes the source, instruments only stopped isolated clone containers
+and sends real public RPCs followed by SIGKILL at verified durable boundaries.
+See `transaction-crash-validation.md` for the commands and evidence requirements.
+
+The gate checks explicit expiry aborts before a decision, durable commits after a
+decision, snapshot atomicity while the coordinator is down, full acknowledgments,
+immutable retry IDs/payloads, original GET snapshots, no remaining intents,
+coordinator restart and subsequent writes. Source and unrelated clone balances
+must remain unchanged. No metadata API extension or storage-format change is
+needed. Real Docker validation remains pending; local barrier tests do not
+substitute for hard-kill evidence. Race checks remain a separate gate.
+
+Local validation passed all four tagged public-coordinator barrier cases, the
+focused public/participant/embedded/client/metadata regressions, transaction and
+multi-Raft tests, 21 ignored runner checks, Linux test-binary builds and
+`git diff --check`. The attempted full Go suite did not pass in the assistant
+session: the HTTP client test timed out and server tests failed. The full suite
+must pass in the user's terminal before treating this checkpoint as validated.
+
+The first user-terminal crash-window run (`20261130-173153-642630`) passed full
+Go tests/vet and tagged barrier tests/vet. It reached the first durable prepare,
+hard-killed the public coordinator and observed explicit ABORTED with both
+acknowledgments. The runner then falsely rejected participant bindings because
+the Go probe emitted empty strings for unbounded edges and metadata emitted
+null. The local comparison now normalizes only those equivalent boundary values;
+real boundary/ID/replica changes still fail. A regression covers this mismatch.
+This was a failed Docker gate, not completion of the four-window suite; retry,
+readback and later windows still require a fresh passing run.
+
+## Validated public-coordinator crash windows
+
+The November 30 user-terminal run `20261130-173958-0b0c30` passed full Go tests,
+ordinary vet, tagged public barrier tests/vet and the complete four-window Docker
+gate on an isolated restored cluster. Each killed public coordinator exited 137
+with a disconnected RPC; ordered participant inspections confirmed each window.
+
+| Crash point | Verified outcome |
+|---|---|
+| After one prepare | Explicit metadata expiry ABORTED; acknowledgments [1,2] |
+| After all prepares, before decision | Explicit metadata expiry ABORTED; acknowledgments [1,2] |
+| After durable COMMITTED, before delivery | Background delivery completed both ranges; original commit timestamp 5020 preserved; acknowledgments [1,2] |
+| After first participant commit, before acknowledgment | Public snapshot resolved the partial delivery while the coordinator was down; commit timestamp 5032 preserved; acknowledgments [1,2] |
+
+All four cases passed two identical retries, changed-payload rejection, intent
+cleanup, retry through the restarted coordinator and new writes/readbacks. The
+source and unrelated clone bank balances remained unchanged. All six clone
+containers were stopped afterward; evidence and resources remain local/ignored.
+These are four verified protocol boundaries, not exhaustive instruction-level
+interleavings or a race-detector pass. See `transaction-crash-validation.md`.
