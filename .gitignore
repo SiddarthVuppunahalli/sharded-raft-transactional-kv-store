@@ -12,3 +12,6 @@ scripts/commit-*-checkpoint.ps1
 
 # Local Docker test runners and captured outputs; never publish these.
 .local-tests/
+
+# Local data backups contain database state and configuration.
+.local-backups/
