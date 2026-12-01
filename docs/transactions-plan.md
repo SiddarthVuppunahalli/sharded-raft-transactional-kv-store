@@ -337,3 +337,32 @@ metadata state-machine tests. This Docker run validates bound transaction paths,
 read-only topology consistency and existing recovery/persistence behavior. It
 does not demonstrate physical online splits/moves, state transfer, backup
 restoration, exact coordinator hard-kill windows, or race-detector success.
+
+## Cold backup/restore implementation checkpoint
+
+`cmd/kvbackup` captures the entire six-volume deployment while all six source
+containers are stopped, verifies full archives and publishes a checksummed
+manifest only after capture completes. It attempts to resume the pinned source
+containers on success, cancellation and capture failure. Restore verifies all
+archives before creating resources and uses fresh labeled volumes, exact image
+IDs and an isolated network with no published ports. Original volumes are never
+overwritten. See `transaction-backup.md` for commands and the supported static
+deployment recipe. No teammate metadata API extension is required.
+
+Local Go tests cover stop/copy/start ordering, archive payload retention,
+corruption/unsafe layouts, cancellation, restart failure, target collisions and
+partial clone cleanup; `go vet ./...` passes. The ignored runner's
+`backup-restore` scenario checks all balances, a completed journal record,
+timestamp continuity, pre-backup state versus a later source change, and a new
+clone-only commit. Backups, runners and raw results remain Git/Docker-ignored.
+
+The real Docker backup-restore gate passed on 2026-11-30 (local evidence run
+`20261130-154848-ed2649`). All ten restored balances and the fully acknowledged
+committed record matched; the next restored timestamp was 4920 versus 4908
+before capture. The clone returned the pre-backup sentinel, accepted a new
+clone-only write and left the source unchanged. All six clone containers were
+stopped after verification. Full Go tests and vet passed in the same run.
+Host/disk-loss recovery also
+requires retaining the exact Docker images separately. This cold clone tool does
+not implement online backup, source cutover, physical migration, exhaustive
+prepared-intent/public-coordinator crash windows or race-detector validation.

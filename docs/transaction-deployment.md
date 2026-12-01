@@ -79,6 +79,16 @@ passed after the fault. The host HTTP
 router at port 18080 still goes down with its container; KV-side failover keeps
 gRPC transactions and participant recovery independent of that one endpoint.
 
+## Backup and restore
+
+`go run ./cmd/kvbackup create --out .local-backups/snapshot-001` briefly stops
+all six containers, captures all six volumes and attempts to restart the source.
+`verify` checks its manifest/archives; `restore --dir ... --target NEW_NAME --start`
+creates a fresh isolated clone without published host ports. It never overwrites
+existing volumes. Retain the exact source Docker image IDs separately for recovery
+on another engine. See `transaction-backup.md` for complete commands, supported
+configuration, failure handling and the passing real-Docker restore gate.
+
 ## Cloud progression
 
 | Stage | Placement | Failure boundary |
@@ -99,8 +109,8 @@ Sources:
 ## Before deployment
 
 Extend the passing cross-range bank, crash, partition and restart smoke cases
-with exhaustive crash windows and consistent backup restoration. Complete
-topology fencing before claiming transaction safety during splits/moves.
+with exhaustive crash windows. The cold backup restoration gate passed. Keep
+physical online splits/moves disabled until a migration protocol is implemented.
 Owned abandonment recovery passed its Docker owner-process-loss gate for
 0/1/2 prepared ranges, explicit aborts/acks, late-operation fencing and new
 cross-range writes. Confirm private access,
@@ -116,6 +126,8 @@ restart persistence. The metadata-peer crash produced four transient request
 errors while audits found zero balance violations. These are bounded smoke
 results. A later run passed front-endpoint failover and both restart persistence
 checks after fixing metadata Raft's wait for a dead minority. Exhaustive crash
-windows, backup restoration, topology fencing and race checks remain outstanding.
+windows and race checks remain outstanding. Cold backup restoration passed its
+separate Docker gate. Static topology
+fencing passed its separate regression/audit gate; physical migration is not implemented.
 See `transactions-plan.md`
 for the detailed results; local runners and raw logs are Git-ignored.

@@ -100,3 +100,14 @@ referenced by retained history, including completed records; leader hints remain
 mutable. The read-only topology endpoint exposes these pins. This guards fixed
 topology; online splits, moves and membership transitions are still unsupported.
 See `transaction-topology.md` for the extension and migration boundary.
+
+## Cold restoration boundary
+
+`transaction-backup.md` describes an all-six-volume cold backup and restoration
+into a separate isolated cluster. The same capture retains participant logs,
+MVCC/intents, identities, metadata journal/acknowledgments, timestamps and lease
+clock. Recovery uses existing explicit-decision and owned-lease rules. A restored
+fork is not an interchangeable metadata fallback for the source: its counter
+continues from the backup and excludes later source history. Docker restoration
+validation passed the bounded six-container restore gate; no online snapshot
+or production cutover is claimed.
