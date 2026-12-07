@@ -30,6 +30,9 @@ RG="${RG:-kvstore-rg}"
 LOCATION="${LOCATION:-centralus}"
 VM_SIZE="${VM_SIZE:-Standard_B2ps_v2}"
 IMAGE="${IMAGE:-Canonical:0001-com-ubuntu-server-jammy:22_04-lts-arm64:latest}"
+# Standard SSD: a 30 GB Premium disk (P4) is capped at 120 IOPS, which Raft
+# and Pebble fsyncs exhaust; a 30 GB Standard SSD (E4) allows 500 and costs less.
+DISK_SKU="${DISK_SKU:-StandardSSD_LRS}"
 UI_CIDR="${UI_CIDR:-*}"
 AUTO_SPLIT_KEYS="${AUTO_SPLIT_KEYS:-0}"
 KEY="${KEY:-$HOME/.ssh/kvstore_azure}"
@@ -102,7 +105,7 @@ cmd_up() {
     az vm create -g "$RG" -n "kv$n" --image "$IMAGE" --size "$VM_SIZE" \
       --admin-username "$USER_NAME" --ssh-key-values "$pub" \
       --vnet-name kv-vnet --subnet kv-subnet --private-ip-address "$(private_ip "$n")" \
-      --public-ip-sku Standard --nsg "" --os-disk-size-gb 30 \
+      --public-ip-sku Standard --nsg "" --os-disk-size-gb 30 --storage-sku "$DISK_SKU" \
       --custom-data "$(cloud_init_path)" --no-wait -o none
   done
   log "waiting for the VMs"
@@ -231,7 +234,7 @@ cmd_chaos() {
   cmd_heal
 }
 
-cmd_ssh() { on "${1:-1}"; }
+cmd_ssh() { local n=${1:-1}; [ $# -gt 0 ] && shift; on "$n" "$@"; }
 
 cmd_down() {
   log "deleting resource group $RG (all VMs, disks, IPs and the network)"
