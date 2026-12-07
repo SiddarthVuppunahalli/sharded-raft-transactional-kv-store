@@ -93,6 +93,16 @@ type rangeMetadata struct {
 func (n *Node) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 	registerCrashInspection(mux, n)
+	mux.HandleFunc("GET /_debug/transactions/events", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if !transactions.TraceID(id) {
+			http.Error(w, "invalid demo transaction ID", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(n.traceLog.Read(id))
+	})
 	mux.HandleFunc("/_range/execute", n.handleExecute)
 	mux.HandleFunc("/_range/stats", n.handleStats)
 	mux.HandleFunc("/_range/metadata", n.handleMetadata)

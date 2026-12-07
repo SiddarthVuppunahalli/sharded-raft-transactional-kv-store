@@ -46,6 +46,7 @@ func (n *Node) configureTransactions() {
 }
 func (t *transactionRuntime) coordinator() *transactions.Coordinator {
 	c := &transactions.Coordinator{Journal: t.journal, Participant: t.participant}
+	c.Observe = t.n.traceLog.Emit
 	if t.n.cfg.EnableTransactionRecovery {
 		c.OwnerToken = t.n.reqPrefix
 	}
@@ -98,6 +99,7 @@ func (t *transactionRuntime) Txn(ctx context.Context, req *kvpb.TxnRequest) (*kv
 	if err := validateTxnRequest(req); err != nil {
 		return nil, err
 	}
+	t.n.traceLog.Emit(transactions.TraceEvent{TransactionID: req.TxnId, Kind: "coordinator_received"})
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	keyRanges := map[string]uint64{}

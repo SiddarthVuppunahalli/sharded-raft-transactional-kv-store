@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -67,6 +68,7 @@ type Node struct {
 	applied     chan multiraft.Applied
 	grpc        *grpc.Server
 	txns        *transactionRuntime
+	traceLog    *transactions.TraceLog
 	metadataAPI *transactions.MetadataEndpoints
 
 	storages []*multiraft.PebbleStorage
@@ -131,6 +133,7 @@ func NewNode(cfg Config) (*Node, error) {
 		reqPrefix:    fmt.Sprintf("%d-%x", cfg.NodeID, nonce),
 	}
 	tr, err := transport.New(cfg.NodeID, cfg.Peers, n.manager)
+	n.traceLog = transactions.NewTraceLog(fmt.Sprintf("trace-%x", sha256.Sum256(nonce[:])), cfg.NodeID, 2048)
 	if err != nil {
 		return nil, err
 	}
