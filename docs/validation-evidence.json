@@ -1,0 +1,261 @@
+{
+  "description": "Selected historical Docker validation summaries extracted from local PASS runs. Not a rerun of the packaged scripts or final integrated build.",
+  "limitations": [
+    "Full original logs, container resources and database archives are retained locally and are not included in this summary extract.",
+    "No source commit identity was recorded in the original summaries; do not attribute them to a newer checkout.",
+    "PASS applies to each selected scenario and its checks, not exhaustive interleavings, online migration, race detection or performance targets."
+  ],
+  "runs": [
+    {
+      "run_id": "20261130-114125-b81450",
+      "recorded_started_utc": "2026-11-30T19:41:25.386187+00:00",
+      "recorded_finished_utc": "2026-11-30T19:47:07.342145+00:00",
+      "status": "PASS",
+      "source_summary_sha256": "e3d3e11fab12581e3a2163840bcec32a1de29e433973f944630b7836e6264a0d",
+      "checks": {},
+      "scenarios": [
+        {
+          "name": "kv-partition",
+          "status": "PASS",
+          "bank": {
+            "audits": 46,
+            "violations": 0,
+            "aborted_attempts": 45,
+            "completed_attempts": 105,
+            "request_errors": 0
+          },
+          "fault_target": "kv1",
+          "fault_seconds": 10,
+          "account_count": 10,
+          "balance_total": 1000
+        },
+        {
+          "name": "metadata-peer-crash",
+          "status": "PASS",
+          "bank": {
+            "audits": 34,
+            "violations": 0,
+            "aborted_attempts": 35,
+            "completed_attempts": 79,
+            "request_errors": 4
+          },
+          "fault_target": "metadata2",
+          "fault_seconds": 10,
+          "account_count": 10,
+          "balance_total": 1000
+        },
+        {
+          "name": "kv-persistence",
+          "status": "PASS"
+        },
+        {
+          "name": "metadata-persistence",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "run_id": "20261130-123430-3c3cfd",
+      "recorded_started_utc": "2026-11-30T20:34:30.176419+00:00",
+      "recorded_finished_utc": "2026-11-30T20:39:32.244836+00:00",
+      "status": "PASS",
+      "source_summary_sha256": "29b96db59682716d0fadbe58b0ebcf3efb3dde3b8d9174ee8f7b69702e1e37f3",
+      "checks": {
+        "metadata_checks": "PASS"
+      },
+      "scenarios": [
+        {
+          "name": "metadata-front-crash",
+          "status": "PASS",
+          "bank": {
+            "audits": 62,
+            "violations": 0,
+            "aborted_attempts": 61,
+            "completed_attempts": 149,
+            "request_errors": 0
+          },
+          "fault_target": "metadata",
+          "fault_seconds": 10,
+          "account_count": 10,
+          "balance_total": 1000
+        },
+        {
+          "name": "kv-persistence",
+          "status": "PASS"
+        },
+        {
+          "name": "metadata-persistence",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "run_id": "20261130-142531-440aab",
+      "recorded_started_utc": "2026-11-30T22:25:31.393745+00:00",
+      "recorded_finished_utc": "2026-11-30T22:32:32.660360+00:00",
+      "status": "PASS",
+      "source_summary_sha256": "d88b188630cf9c0e0dce27f713dd4fed502cca2e099f340221e5016b1a8c4df3",
+      "checks": {
+        "go_checks": "PASS"
+      },
+      "scenarios": [
+        {
+          "name": "pending-owner-recovery",
+          "status": "PASS"
+        },
+        {
+          "name": "metadata-front-crash",
+          "status": "PASS",
+          "bank": {
+            "audits": 67,
+            "violations": 0,
+            "aborted_attempts": 71,
+            "completed_attempts": 163,
+            "request_errors": 0
+          },
+          "fault_target": "metadata",
+          "fault_seconds": 10,
+          "account_count": 10,
+          "balance_total": 1000
+        },
+        {
+          "name": "kv-persistence",
+          "status": "PASS"
+        },
+        {
+          "name": "metadata-persistence",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "run_id": "20261130-150731-24a309",
+      "recorded_started_utc": "2026-11-30T23:07:31.043023+00:00",
+      "recorded_finished_utc": "2026-11-30T23:15:17.958530+00:00",
+      "status": "PASS",
+      "source_summary_sha256": "2616ad098c16e3fbc3878a7523093f85a452db89031318257818664dc7f115ce",
+      "checks": {
+        "go_checks": "PASS",
+        "metadata_checks": "PASS"
+      },
+      "scenarios": [
+        {
+          "name": "pending-owner-recovery",
+          "status": "PASS"
+        },
+        {
+          "name": "topology-fencing",
+          "status": "PASS",
+          "account_count": 10,
+          "balance_total": 1000
+        },
+        {
+          "name": "metadata-front-crash",
+          "status": "PASS",
+          "bank": {
+            "audits": 38,
+            "violations": 0,
+            "aborted_attempts": 43,
+            "completed_attempts": 101,
+            "request_errors": 0
+          },
+          "fault_target": "metadata",
+          "fault_seconds": 10,
+          "account_count": 10,
+          "balance_total": 1000
+        },
+        {
+          "name": "kv-persistence",
+          "status": "PASS"
+        },
+        {
+          "name": "metadata-persistence",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "run_id": "20261130-154848-ed2649",
+      "recorded_started_utc": "2026-11-30T23:48:48.361988+00:00",
+      "recorded_finished_utc": "2026-11-30T23:52:07.703976+00:00",
+      "status": "PASS",
+      "source_summary_sha256": "5ccf3cdd200ccd31510e800480365437d3644b206f07e9b2b2111d76fd361698",
+      "checks": {
+        "go_checks": "PASS"
+      },
+      "scenarios": [
+        {
+          "name": "backup-restore",
+          "status": "PASS"
+        }
+      ]
+    },
+    {
+      "run_id": "20261130-173958-0b0c30",
+      "recorded_started_utc": "2026-12-01T01:39:58.146323+00:00",
+      "recorded_finished_utc": "2026-12-01T01:45:05.025596+00:00",
+      "status": "PASS",
+      "source_summary_sha256": "8b12897199ab4eb0a54a6af281609fda714f34f04963baf0ad2b8ea7ac96f026",
+      "checks": {
+        "go_checks": "PASS",
+        "crash_barrier_checks": "PASS"
+      },
+      "scenarios": [
+        {
+          "name": "coordinator-crash-windows",
+          "status": "PASS",
+          "crash_windows": [
+            {
+              "point": "after-first-prepare",
+              "kill_exit_code": 137,
+              "terminal_status": "ABORTED",
+              "acknowledged": [
+                1,
+                2
+              ],
+              "coordinator_restarted": true,
+              "new_writes_succeeded": true,
+              "resolution": "background-delivery"
+            },
+            {
+              "point": "after-prepared",
+              "kill_exit_code": 137,
+              "terminal_status": "ABORTED",
+              "acknowledged": [
+                1,
+                2
+              ],
+              "coordinator_restarted": true,
+              "new_writes_succeeded": true,
+              "resolution": "background-delivery"
+            },
+            {
+              "point": "after-decision",
+              "kill_exit_code": 137,
+              "terminal_status": "COMMITTED",
+              "acknowledged": [
+                1,
+                2
+              ],
+              "coordinator_restarted": true,
+              "new_writes_succeeded": true,
+              "resolution": "background-delivery"
+            },
+            {
+              "point": "after-first-finish",
+              "kill_exit_code": 137,
+              "terminal_status": "COMMITTED",
+              "acknowledged": [
+                1,
+                2
+              ],
+              "coordinator_restarted": true,
+              "new_writes_succeeded": true,
+              "resolution": "public-snapshot"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
