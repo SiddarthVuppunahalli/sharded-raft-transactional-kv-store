@@ -14,7 +14,8 @@
 #   deploy/azure/azure.sh down         delete everything (the whole resource group)
 #
 # Settings (environment variables):
-#   RG=kvstore-rg  LOCATION=eastus  VM_SIZE=Standard_B2s
+#   RG=kvstore-rg  LOCATION=centralus  VM_SIZE=Standard_B2ps_v2 (ARM64)  IMAGE=<Ubuntu 22.04 arm64>
+#   SUBSCRIPTION=<name or id; default: the CLI's current subscription>
 #   SSH_CIDR=<your public IP>/32  UI_CIDR=*  AUTO_SPLIT_KEYS=0
 #
 # The Azure CLI runs from its official Docker image when `az` is not installed.
@@ -24,8 +25,11 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HERE="$ROOT/deploy/azure"
 STATE="$HERE/.state"
 RG="${RG:-kvstore-rg}"
-LOCATION="${LOCATION:-eastus}"
-VM_SIZE="${VM_SIZE:-Standard_B2s}"
+# Defaults fit Azure for Students: its allowed regions include centralus and
+# its quota covers the ARM64 Bpsv2 family (the images build natively on ARM).
+LOCATION="${LOCATION:-centralus}"
+VM_SIZE="${VM_SIZE:-Standard_B2ps_v2}"
+IMAGE="${IMAGE:-Canonical:0001-com-ubuntu-server-jammy:22_04-lts-arm64:latest}"
 UI_CIDR="${UI_CIDR:-*}"
 AUTO_SPLIT_KEYS="${AUTO_SPLIT_KEYS:-0}"
 KEY="${KEY:-$HOME/.ssh/kvstore_azure}"
@@ -74,6 +78,8 @@ ensure_key() {
 cmd_up() {
   ensure_key
   az account show >/dev/null 2>&1 || die "not signed in; run: $0 login"
+  [ -n "${SUBSCRIPTION:-}" ] && az account set --subscription "$SUBSCRIPTION"
+  log "subscription: $(az account show --query name -o tsv | tr -d '\r')"
   local cidr="${SSH_CIDR:-}"
   if [ -z "$cidr" ]; then
     cidr="$(curl -fsS https://api.ipify.org)/32" || die "could not detect your public IP; set SSH_CIDR"
@@ -93,7 +99,7 @@ cmd_up() {
   local pub; pub="$(cat "$KEY.pub")"
   for n in "${NODES[@]}"; do
     log "VM kv$n ($VM_SIZE, private IP $(private_ip "$n"))"
-    az vm create -g "$RG" -n "kv$n" --image Ubuntu2204 --size "$VM_SIZE" \
+    az vm create -g "$RG" -n "kv$n" --image "$IMAGE" --size "$VM_SIZE" \
       --admin-username "$USER_NAME" --ssh-key-values "$pub" \
       --vnet-name kv-vnet --subnet kv-subnet --private-ip-address "$(private_ip "$n")" \
       --public-ip-sku Standard --nsg "" --os-disk-size-gb 30 \
