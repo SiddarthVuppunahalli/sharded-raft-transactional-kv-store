@@ -107,7 +107,9 @@ func (s *PebbleStorage) loadTransactionStateLocked() (*transactions.State, uint6
 		return nil, 0, err
 	}
 	defer closer.Close()
-	if len(data) <= 8 || binary.BigEndian.Uint64(data[:8]) == 0 {
+	// Index 0 marks state seeded into a new range by a split, before the new
+	// range has applied any command of its own.
+	if len(data) <= 8 {
 		return nil, 0, fmt.Errorf("invalid transaction checkpoint")
 	}
 	state, err := transactions.Decode(data[8:])
