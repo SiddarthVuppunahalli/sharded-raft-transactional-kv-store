@@ -30,6 +30,7 @@ function paintSnapshot(data) {
   $('invariant').className='pill'+(data.initialized?(data.invariantOK?' good':' bad'):'');
   $('snapshot-time').textContent='One snapshot · observed '+stamp(data.observedAt);
   updateButtons();
+  if (typeof observePresentationSnapshot === 'function') observePresentationSnapshot(data);
 }
 function paintCluster(data) {
   const parent=$('nodes'); parent.replaceChildren();
@@ -58,6 +59,7 @@ function paintHistory() {
     body.append(row);
   }
   paintInspector(); updateButtons();
+  if (typeof observePresentationActions === 'function') observePresentationActions(history);
 }
 function paintInspector() {
   const action=history.find(a=>a.id===selected);
@@ -84,7 +86,7 @@ async function refresh() {
   if(refreshing) return; refreshing=true; $('refresh').disabled=true;
   try {
     const statePromise=api('/api/state').then(data=>{paintSnapshot(data);if(data.initialized && !data.invariantOK) message('Snapshot total differs from 200. Inspect the balances before continuing.','error'); else if(!busy && (!history.length || $('message').classList.contains('error'))) message(data.initialized?'Connected. Both balances were read in one snapshot.':'Connected. Initialize the two demo accounts to begin.');}).catch(error=>{snapshot=null;updateButtons();$('snapshot-time').textContent='Snapshot unavailable · displayed balances are stale';message(error.message,'error');});
-    const clusterPromise=api('/api/cluster').then(paintCluster).catch(()=>{$('cluster-time').textContent='Cluster refresh failed · previous node observations are stale';});
+    const clusterPromise=api('/api/cluster').then(paintCluster).catch(()=>{$('cluster-time').textContent='Cluster refresh failed · previous node observations are stale';if(typeof presentationClusterUnavailable==='function') presentationClusterUnavailable();});
     const pending=history.filter(a=>a.status!=='REJECTED' && (!a.record || a.observationError || ['UNKNOWN','PENDING','SUBMITTED'].includes(a.status) || (a.record.acknowledged?.length||0)!==(a.record.participants?.length||0)));
     await Promise.all([statePromise,clusterPromise,...pending.map(async action=>{
       try { const record=await api('/api/transaction?id='+encodeURIComponent(action.id)); if(['COMMITTED','ABORTED'].includes(action.status) && record.status==='PENDING') return; action.record=record; action.status=record.status; action.observationError=false; action.error=''; }

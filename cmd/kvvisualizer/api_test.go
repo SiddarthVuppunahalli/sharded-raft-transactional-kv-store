@@ -179,13 +179,13 @@ func TestDemoUnavailableClusterDoesNotFabricateHealthyLeaders(t *testing.T) {
 
 func TestDemoServesEmbeddedPage(t *testing.T) {
 	w := requestHTTP(t, demoFixture(&fakeDemoKV{}), http.MethodGet, "/", "")
-	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("See the system.")) {
+	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("Where does your key live?")) {
 		t.Fatalf("page: %d", w.Code)
 	}
 	if w.Header().Get("Content-Security-Policy") == "" {
 		t.Fatal("missing content policy")
 	}
-	for _, asset := range []string{"app.js", "project.js", "benchmark.js", "styles.css", "project.css"} {
+	for _, asset := range []string{"app.js", "project.js", "benchmark.js", "presentation.js", "styles.css", "project.css", "presentation.css"} {
 		w = requestHTTP(t, demoFixture(&fakeDemoKV{}), http.MethodGet, "/"+asset, "")
 		if w.Code != 200 || w.Body.Len() == 0 {
 			t.Fatalf("embedded asset missing: %s", asset)

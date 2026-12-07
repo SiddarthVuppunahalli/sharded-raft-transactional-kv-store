@@ -18,6 +18,7 @@ function switchTab(name, focus = false) {
     $('view-' + tab.dataset.tab).hidden = !active;
   });
   if (focus) button.focus();
+  if (typeof setPresentationScene === 'function') setPresentationScene(name);
 }
 document.querySelectorAll('[data-tab]').forEach((tab, index, tabs) => {
   tab.onclick = () => switchTab(tab.dataset.tab);
@@ -96,6 +97,7 @@ function paintProjectCluster(data) {
   $('fault-node').replaceChildren(...data.nodes.map(node => new Option('kv' + node.id, String(node.id))));
   if (data.nodes.some(node => String(node.id) === selectedNode)) $('fault-node').value = selectedNode;
   updateFaultCommands();
+  if (typeof paintPresentationCluster === 'function') paintPresentationCluster(data);
 }
 $('range-filter').onchange = () => { highlightedRange = $('range-filter').value; if (projectCluster) paintProjectCluster(projectCluster); };
 function updateFaultCommands() {
@@ -126,6 +128,7 @@ $('routing-form').onsubmit = async event => {
     $('routing-json').textContent = JSON.stringify(result, null, 2);
     $('routing-message').textContent = `Metadata version ${result.version}, observed ${stamp(result.observedAt)}. Leader hints may lag an election.`;
     highlightedRange = String(result.range.id);
+    if (typeof presentationRouteObserved === 'function') presentationRouteObserved(result);
     if (projectCluster) paintProjectCluster(projectCluster);
   } catch (error) {
     $('route-trace').hidden = true; $('routing-json').hidden = true;
@@ -291,20 +294,18 @@ $('results-files').onchange = async () => {
 };
 
 const tour = [
-  ['overview', '1 / 6 · Consensus and replication', 'Select a range above. Point out its leader, followers, term and committed/applied indexes on each node.', 'cluster-panel'],
-  ['routing', '2 / 6 · Routing and sharding', 'Trace b-viz-alice and x-viz-bob. After maintenance migration, also trace h-split-demo to inspect the new range and replica set. Migration starts a new epoch; online edits remain unavailable.', 'routing-panel'],
-  ['transactions', '3 / 6 · Atomic transactions and conflicts', 'Initialize to 100/100, transfer 10, and inspect the commit and both acknowledgments. Then demonstrate a stale-write conflict.', 'view-transactions'],
-  ['mvcc', '4 / 6 · Versioned snapshots', 'Capture a timestamp. Go to Transactions and make a transfer, then return and re-read old + latest to see retained versions.', 'mvcc-panel'],
-  ['recovery', '5 / 6 · Failure, recovery and persistence', 'Use the terminal commands for a controlled fault. Observe the live cluster, restore it, and compare balances across a restart without resetting.', 'persistence-panel'],
-  ['results', '6 / 6 · Evaluation and limitations', 'Load actual kvbench JSON files. Discuss throughput, latency, request errors, correctness reports and the tested failure boundaries.', 'results-panel']
+  ['routing', '1 / 4 · Locate a key', 'Trace b-viz-alice, then x-viz-bob. Follow the highlighted range replicas and metadata leader hint.', 'routing-panel'],
+  ['transactions', '2 / 4 · Move money', 'Initialize 100/100, transfer 10 and inspect the decision and both acknowledgments. Total 200 should be preserved.', 'view-transactions'],
+  ['recovery', '3 / 4 · Lose a leader', 'Run a fault in your terminal. Watch node reachability, then leadership. Restore the node and confirm a transfer succeeds.', 'view-recovery'],
+  ['mvcc', '4 / 4 · Read the past', 'Capture a timestamp, make another transfer, then re-read old and latest balances. Both versions are read from the database.', 'mvcc-panel']
 ];
 function paintTour() {
   document.querySelectorAll('.tour-focus').forEach(node => node.classList.remove('tour-focus'));
   $('tour-prev').disabled = tourIndex <= 0;
   $('tour-exit').hidden = tourIndex < 0;
   if (tourIndex < 0) {
-    $('tour-title').textContent = 'A guided path through the project';
-    $('tour-text').textContent = 'Move through the views in demo order. Actions and faults remain under your control.';
+    $('tour-title').textContent = 'Present one experiment at a time';
+    $('tour-text').textContent = 'Follow four scenes. You control actions and terminal faults.';
     $('tour-next').textContent = 'Start walkthrough'; return;
   }
   const [tab, title, text, target] = tour[tourIndex];
