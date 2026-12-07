@@ -35,7 +35,7 @@ D="${DURATION:-30}"; [[ -n "${QUICK:-}" ]] && D=15
 FAILOVER_TRIALS="${FAILOVER_TRIALS:-5}"; [[ -n "${QUICK:-}" ]] && FAILOVER_TRIALS=3
 SCENARIOS="${SCENARIOS:-baseline scaling failover partition delay linearizability bank}"
 export NODES DURATION="$D" FAILOVER_TRIALS SCENARIOS
-export KV_ATTEMPT_TIMEOUT="${KV_ATTEMPT_TIMEOUT:-1s}"
+export KV_ATTEMPT_TIMEOUT="${KV_ATTEMPT_TIMEOUT:-5s}"
 for scenario in $SCENARIOS; do
   case "$scenario" in
     baseline|scaling|failover|partition|delay|linearizability) ;;
@@ -114,7 +114,7 @@ reset_cluster() {
     done
     [[ "$registered" == "1" ]] || { cat "$OUT/registration.log" >&2; return 1; }
   fi
-  compose run --rm -T tools kvctl --timeout 30s wait-ready >/dev/null 2>&1
+  compose run --rm -T tools kvctl --timeout 30s --attempt-timeout "$KV_ATTEMPT_TIMEOUT" wait-ready >/dev/null 2>&1
 }
 
 log "building and starting $NODES-node cluster"
@@ -194,16 +194,27 @@ for s in $SCENARIOS; do
     for t in $(seq 1 "$FAILOVER_TRIALS"); do
       for fault in crash isolate; do
         reset_cluster
-        compose run --rm -T tools kvctl --timeout 30s failover-probe 1 > "$OUT/probe.json" 2>/dev/null &
+        probe_result="$OUT/probe-$t-$fault.json"
+        probe_log="$OUT/probe-$t-$fault.log"
+        compose run --rm -T tools kvctl --timeout 30s --attempt-timeout "$KV_ATTEMPT_TIMEOUT" \
+          --probe-write-timeout 10s failover-probe 1 > "$probe_result" 2>"$probe_log" &
         probe=$!
         fault_jobs+=("$probe")
         sleep 2
         t_fault="$(now_ms)"
         if [[ "$fault" == crash ]]; then "$FAULTS_DIR/crash.sh" leader 1 >/dev/null
         else "$FAULTS_DIR/partition.sh" isolate leader 1 >/dev/null; fi
-        wait "$probe"
+        if ! wait "$probe"; then
+          log "failover probe failed (trial $t, $fault); see $probe_log"
+          cat "$probe_log" >&2
+          if [[ "$KV_DEPLOYMENT" == "transactions" ]]; then
+            python3 "$ROOT/eval/diagnose_stall.py" --out "$OUT/diagnostics-probe-$t-$fault" \
+              >"$OUT/diagnostics-probe-$t-$fault.log" 2>&1 || true
+          fi
+          exit 1
+        fi
         fault_jobs=()
-        python3 - "$OUT/probe.json" "$t_fault" "$t" "$fault" >> "$OUT/failover.csv" <<'PY'
+        python3 - "$probe_result" "$t_fault" "$t" "$fault" >> "$OUT/failover.csv" <<'PY'
 import json, sys
 line = [l for l in open(sys.argv[1]) if l.startswith("{")][-1]
 p = json.loads(line); tf = int(sys.argv[2])
@@ -301,22 +312,7 @@ done
 
 reset_cluster
 if [[ -f "$OUT/failover.csv" ]]; then
-  {
-    echo
-    echo "## Leader failover time (range 1)"
-    echo
-    python3 - "$OUT/failover.csv" <<'PY'
-import csv, sys, statistics as st
-rows = list(csv.DictReader(open(sys.argv[1])))
-print("| Fault | Trials | Fault → new leader, mean (min–max) ms | Fault → first write, mean (min–max) ms |")
-print("|---|---:|---:|---:|")
-for f in ("crash", "isolate"):
-    r = [x for x in rows if x["fault"] == f]
-    if not r: continue
-    a = [int(x["fault_to_leader_ms"]) for x in r]; b = [int(x["fault_to_first_write_ms"]) for x in r]
-    print(f"| leader {f} | {len(r)} | {st.mean(a):.0f} ({min(a)}–{max(a)}) | {st.mean(b):.0f} ({min(b)}–{max(b)}) |")
-PY
-  } >> "$OUT/summary.md"
+  python3 "$ROOT/eval/failover_summary.py" "$OUT"
 fi
 python3 "$ROOT/eval/report.py" "$OUT" >/dev/null && log "HTML report: results/$STAMP/report.html"
 log "done — results in results/$STAMP/"

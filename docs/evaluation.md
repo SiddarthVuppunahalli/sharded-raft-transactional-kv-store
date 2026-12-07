@@ -39,6 +39,22 @@ The runner excludes container `/results/` arguments from Git Bash's automatic
 Windows path conversion while retaining conversion for host Compose paths. It
 checks the results bind mount with a small write before starting benchmarks.
 
+The gRPC client, `kvbench`, `kvctl`, and visualizer default to five-second
+operation attempts. `kvbench --op-timeout` and `kvctl --timeout` default to ten
+seconds including retries. The evaluation runner uses `KV_ATTEMPT_TIMEOUT=5s`
+unless explicitly overridden; it records the value in provenance and passes it
+to benchmarks, readiness writes and failover probes. A shorter caller deadline
+still wins. Go API users must supply their own operation context/deadline.
+
+The December 7 baseline and bank/failover evidence used five-second attempts;
+one-second attempts caused repeated timeouts at 16 workers. Increasing an attempt
+budget is not a throughput or recovery guarantee: isolation trials needed up to
+17.6 seconds from fault injection to a successful probe write. Readiness/probe
+write budgets are ten seconds within their longer overall command deadlines.
+HTTP router requests retain their separate six-second timeout because the router
+can wait five seconds upstream. Raft commit, metadata replica and health/status
+timeouts serve different stages and are not set to the public operation budget.
+
 The default deployment is `transactions`: three KV nodes, three metadata replicas,
 two ranges split at `m`, transaction recovery and topology fencing enabled. The
 runner registers the map before readiness writes. Metadata and KV state persist
