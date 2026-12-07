@@ -39,7 +39,7 @@ func (n *Node) validateLocalBinding(b transactions.RangeBinding) error {
 		return fmt.Errorf("range %d metadata boundaries or replicas differ from local storage", b.ID)
 	}
 	if sm, ok := n.sm.(*pebbleStateMachine); ok {
-		if store := sm.byRange[b.ID]; store != nil {
+		if store := sm.store(b.ID); store != nil {
 			return store.BindRangeIdentity(local)
 		}
 	}

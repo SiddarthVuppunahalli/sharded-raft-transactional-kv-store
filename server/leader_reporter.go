@@ -20,14 +20,6 @@ type leaderReporter struct {
 	metadata *transactions.MetadataEndpoints
 }
 
-type metadataRanges struct {
-	Version int64 `json:"version"`
-	Ranges  []struct {
-		ID       uint64 `json:"id"`
-		LeaderID uint64 `json:"leaderId"`
-	} `json:"ranges"`
-}
-
 func (r *leaderReporter) run(ctx context.Context) {
 	t := time.NewTicker(r.interval)
 	defer t.Stop()
@@ -53,8 +45,13 @@ func (r *leaderReporter) reconcile(ctx context.Context) error {
 	if len(leading) == 0 {
 		return nil
 	}
-	snap, err := r.ranges(ctx)
+	snap, err := r.n.metadataRanges(ctx)
 	if err != nil {
+		return err
+	}
+	// Splits applied here but not yet in the map come first: until they are
+	// published, routers send keys of the new ranges to the old one.
+	if changed, err := r.n.publishSplits(ctx, snap); err != nil || changed {
 		return err
 	}
 	for _, rid := range leading {
@@ -78,12 +75,6 @@ func (r *leaderReporter) reconcile(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func (r *leaderReporter) ranges(ctx context.Context) (*metadataRanges, error) {
-	var out metadataRanges
-	err := r.metadata.Request(ctx, "/api/metadata/ranges", nil, &out)
-	return &out, err
 }
 
 func newLeaderReporter(n *Node) *leaderReporter {

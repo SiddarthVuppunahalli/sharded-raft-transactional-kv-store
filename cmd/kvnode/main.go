@@ -4,7 +4,8 @@
 //	       --peers 1=kv1:7000,2=kv2:7000,3=kv3:7000 --splits m
 //
 // Every flag can also be set through an environment variable (KV_ID,
-// KV_LISTEN, KV_PEERS, KV_SPLITS, KV_REQUEST_TIMEOUT, KV_DATA_DIR, KV_HTTP_LISTEN, KV_HTTP_PEERS, KV_METADATA_URL, KV_METADATA_URLS), which is what the
+// KV_LISTEN, KV_PEERS, KV_SPLITS, KV_REQUEST_TIMEOUT, KV_DATA_DIR, KV_HTTP_LISTEN, KV_HTTP_PEERS, KV_METADATA_URL, KV_METADATA_URLS,
+// KV_AUTO_SPLIT_KEYS, KV_AUTO_REBALANCE), which is what the
 // Docker Compose deployment uses.
 package main
 
@@ -45,6 +46,8 @@ func main() {
 	metadataURLs := flag.String("metadata-urls", env("KV_METADATA_URLS", ""), "comma-separated replica base URLs of the same metadata cluster, in fallback order")
 	transactions := flag.Bool("transactions", env("KV_TRANSACTIONS", "false") == "true", "enable durable public transactions (requires metadata URL and data directory)")
 	recovery := flag.Bool("transaction-recovery", env("KV_TXN_RECOVERY", "false") == "true", "enable coordinator leases (requires metadata lease API support)")
+	autoSplit := flag.Int("auto-split-keys", atoi(env("KV_AUTO_SPLIT_KEYS", "0")), "split a range at its median key once it holds more live keys than this (0 = off)")
+	autoRebalance := flag.Bool("auto-rebalance", env("KV_AUTO_REBALANCE", "false") == "true", "spread range leadership evenly across nodes")
 	topology := flag.Bool("txn-topology-fencing", env("KV_TXN_TOPOLOGY_FENCING", "false") == "true", "bind transaction range identities (requires metadata topology support)")
 	timeout := flag.Duration("request-timeout", mustDur(env("KV_REQUEST_TIMEOUT", "2s")), "per-request raft commit timeout")
 	flag.Parse()
@@ -86,6 +89,8 @@ func main() {
 		MetadataURL:               *metadataURL,
 		MetadataURLs:              strings.FieldsFunc(*metadataURLs, func(r rune) bool { return r == ',' }),
 		EnableTransactions:        *transactions,
+		AutoSplitKeys:             *autoSplit,
+		AutoRebalance:             *autoRebalance,
 		EnableTransactionRecovery: *recovery,
 		EnableTopologyFencing:     *topology,
 	})
@@ -146,6 +151,14 @@ func mustDur(s string) time.Duration {
 	v, err := time.ParseDuration(s)
 	if err != nil {
 		log.Fatalf("bad duration %q", s)
+	}
+	return v
+}
+
+func atoi(s string) int {
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		log.Fatalf("expected an integer, got %q", s)
 	}
 	return v
 }
