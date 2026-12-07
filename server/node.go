@@ -5,6 +5,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
@@ -12,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/api/kvpb"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transport"
 )
 
@@ -38,46 +40,82 @@ type TxnHandler interface {
 }
 
 type Config struct {
-	NodeID         uint64
-	ListenAddr     string
-	Peers          map[uint64]string // node id -> advertised address (includes self)
-	Ranges         []multiraft.RangeDescriptor
-	RequestTimeout time.Duration
-	HTTPListenAddr string                    // "" = no HTTP range API
-	HTTPPeers      map[uint64]string         // node id -> advertised HTTP host:port
-	MetadataURL    string                    // metadata service base URL; "" = do not report leaders
-	DataDir        string                    // "" = in-memory; otherwise Pebble per range under this dir
-	StateMachine   StateMachine              // nil = in-memory map (ignored when DataDir is set)
-	Txn            TxnHandler                // nil = Txn returns UNIMPLEMENTED
-	Participant    kvpb.TxnParticipantServer // nil = not registered
+	NodeID                    uint64
+	ListenAddr                string
+	Peers                     map[uint64]string // node id -> advertised address (includes self)
+	Ranges                    []multiraft.RangeDescriptor
+	RangeReplicas             map[uint64][]uint64 // nil: every peer hosts every range; otherwise explicit static placement
+	RequestTimeout            time.Duration
+	HTTPListenAddr            string                    // "" = no HTTP range API
+	HTTPPeers                 map[uint64]string         // node id -> advertised HTTP host:port
+	MetadataURL               string                    // preferred metadata URL; reporting disabled when both URL options are empty
+	MetadataURLs              []string                  // optional replicas of the same metadata cluster
+	DataDir                   string                    // "" = in-memory; otherwise Pebble per range under this dir
+	StateMachine              StateMachine              // nil = in-memory map (ignored when DataDir is set)
+	Txn                       TxnHandler                // nil = Txn returns UNIMPLEMENTED
+	Participant               kvpb.TxnParticipantServer // nil = not registered
+	EnableTransactions        bool                      // opt-in public coordinator and participant RPCs
+	EnableTransactionRecovery bool                      // opt-in metadata-owned leases; requires lease API support
+	EnableTopologyFencing     bool                      // opt-in immutable metadata/local range bindings
+	MetadataHTTPClient        *http.Client              // optional transport injection/custom timeout
 }
 
 type Node struct {
-	cfg       Config
-	manager   *multiraft.Manager
-	transport *transport.GRPCTransport
-	sm        StateMachine
-	applied   chan multiraft.Applied
-	grpc      *grpc.Server
+	cfg         Config
+	manager     *multiraft.Manager
+	transport   *transport.GRPCTransport
+	sm          StateMachine
+	applied     chan multiraft.Applied
+	grpc        *grpc.Server
+	txns        *transactionRuntime
+	traceLog    *transactions.TraceLog
+	metadataAPI *transactions.MetadataEndpoints
 
 	storages []*multiraft.PebbleStorage
 	groupsWG sync.WaitGroup
 
-	reqSeq  atomic.Uint64
-	pmu     sync.Mutex
-	pending map[string]chan applyResult
+	reqSeq    atomic.Uint64
+	reqPrefix string
+	pmu       sync.Mutex
+	pending   map[string]chan applyResult
 
 	amu          sync.RWMutex
 	appliedIndex map[uint64]uint64
 }
 
 type applyResult struct {
-	value []byte
-	found bool
-	index uint64
+	value    []byte
+	found    bool
+	index    uint64
+	err      error
+	snapshot *transactions.ReadResult
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	if err := validatePlacement(cfg); err != nil {
+		return nil, err
+	}
+	if cfg.EnableTopologyFencing && !cfg.EnableTransactions {
+		return nil, fmt.Errorf("topology fencing requires transaction mode")
+	}
+	if cfg.EnableTransactionRecovery && !cfg.EnableTransactions {
+		return nil, fmt.Errorf("transaction recovery requires transaction mode")
+	}
+	var metadataAPI *transactions.MetadataEndpoints
+	var err error
+	if cfg.MetadataURL != "" || len(cfg.MetadataURLs) != 0 {
+		metadataAPI, err = transactions.NewMetadataEndpoints(cfg.MetadataURL, cfg.MetadataURLs, cfg.MetadataHTTPClient)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cfg.EnableTransactions && (cfg.DataDir == "" || metadataAPI == nil || cfg.Txn != nil || cfg.Participant != nil) {
+		return nil, fmt.Errorf("transaction mode requires persistent data, metadata URL, and no custom transaction handlers")
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("create request correlation prefix: %w", err)
+	}
 	if cfg.RequestTimeout == 0 {
 		cfg.RequestTimeout = 2 * time.Second
 	}
@@ -86,32 +124,38 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	n := &Node{
 		cfg:          cfg,
+		metadataAPI:  metadataAPI,
 		manager:      multiraft.NewManager(),
 		sm:           cfg.StateMachine,
 		applied:      make(chan multiraft.Applied, 1024),
 		pending:      make(map[string]chan applyResult),
 		appliedIndex: make(map[uint64]uint64),
+		reqPrefix:    fmt.Sprintf("%d-%x", cfg.NodeID, nonce),
 	}
 	tr, err := transport.New(cfg.NodeID, cfg.Peers, n.manager)
+	n.traceLog = transactions.NewTraceLog(fmt.Sprintf("trace-%x", sha256.Sum256(nonce[:])), cfg.NodeID, 2048)
 	if err != nil {
 		return nil, err
 	}
 	n.transport = tr
 
-	peerIDs := make([]uint64, 0, len(cfg.Peers))
-	for id := range cfg.Peers {
-		peerIDs = append(peerIDs, id)
-	}
-	sort.Slice(peerIDs, func(i, j int) bool { return peerIDs[i] < peerIDs[j] })
-	raftPeers := make([]raft.Peer, len(peerIDs))
-	for i, id := range peerIDs {
-		raftPeers[i] = raft.Peer{ID: id}
-	}
 	pebbleSM := &pebbleStateMachine{byRange: map[uint64]*multiraft.PebbleStorage{}}
 	if cfg.DataDir != "" {
 		n.sm = pebbleSM
 	}
 	for _, desc := range cfg.Ranges {
+		peerIDs := configuredReplicaIDs(cfg, desc.ID)
+		hosted := false
+		raftPeers := make([]raft.Peer, len(peerIDs))
+		for i, id := range peerIDs {
+			raftPeers[i] = raft.Peer{ID: id}
+			if id == cfg.NodeID {
+				hosted = true
+			}
+		}
+		if !hosted {
+			continue
+		}
 		gc := multiraft.GroupConfig{
 			Descriptor: desc,
 			NodeID:     cfg.NodeID,
@@ -131,6 +175,20 @@ func NewNode(cfg Config) (*Node, error) {
 				return nil, err
 			}
 			n.storages = append(n.storages, st)
+			if cfg.EnableTransactions {
+				expected := transactions.MetadataRange{ID: desc.ID, StartKey: desc.StartKey, EndKey: desc.EndKey, ReplicaIDs: peerIDs}.Binding()
+				if err := st.CheckRangeIdentity(expected); err != nil {
+					n.manager.Stop()
+					n.closeStorages()
+					return nil, err
+				}
+				legacy, err := st.HasLegacyValues()
+				if err != nil || legacy {
+					n.manager.Stop()
+					n.closeStorages()
+					return nil, fmt.Errorf("range %d cannot enable transactions over unversioned data (legacy=%v): %v", desc.ID, legacy, err)
+				}
+			}
 			pebbleSM.byRange[desc.ID] = st
 			gc.Storage = st
 			restart, err := st.HasState()
@@ -153,6 +211,9 @@ func NewNode(cfg Config) (*Node, error) {
 			return nil, err
 		}
 	}
+	if cfg.EnableTransactions {
+		n.configureTransactions()
+	}
 	return n, nil
 }
 
@@ -174,6 +235,10 @@ func (n *Node) Serve(ctx context.Context) error {
 	}
 
 	n.transport.Start(ctx)
+	if n.txns != nil {
+		n.groupsWG.Add(1)
+		go n.txns.recover(ctx)
+	}
 	go n.applyLoop(ctx)
 	for _, g := range n.manager.Groups() {
 		g := g
@@ -191,6 +256,9 @@ func (n *Node) Serve(ctx context.Context) error {
 		n.grpc.Stop()
 		n.transport.Close()
 		n.groupsWG.Wait()
+		if n.txns != nil && n.txns.remote != nil {
+			n.txns.remote.Close()
+		}
 		n.closeStorages()
 	}()
 	if n.cfg.HTTPListenAddr != "" {
@@ -210,11 +278,11 @@ func (n *Node) Serve(ctx context.Context) error {
 		}()
 		log.Printf("node %d HTTP range API on %s", n.cfg.NodeID, n.cfg.HTTPListenAddr)
 	}
-	if n.cfg.MetadataURL != "" {
-		go newLeaderReporter(n, n.cfg.MetadataURL).run(ctx)
-		log.Printf("node %d reporting range leadership to %s", n.cfg.NodeID, n.cfg.MetadataURL)
+	if n.metadataAPI != nil {
+		go newLeaderReporter(n).run(ctx)
+		log.Printf("node %d reporting range leadership to configured metadata endpoints", n.cfg.NodeID)
 	}
-	log.Printf("node %d serving on %s with %d ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.cfg.Ranges), n.cfg.Peers)
+	log.Printf("node %d serving on %s with %d hosted ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.manager.Groups()), n.cfg.Peers)
 	return n.grpc.Serve(lis)
 }
 
@@ -224,7 +292,11 @@ func (n *Node) applyLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case a := <-n.applied:
-			value, found := n.sm.Apply(a.RangeID, a.Index, a.Command)
+			var value []byte
+			var found bool
+			if a.Command.Op != "txn" && a.Command.Op != "snapshot" {
+				value, found = n.sm.Apply(a.RangeID, a.Index, a.Command)
+			}
 			n.amu.Lock()
 			n.appliedIndex[a.RangeID] = a.Index
 			n.amu.Unlock()
@@ -236,7 +308,7 @@ func (n *Node) applyLoop(ctx context.Context) {
 			delete(n.pending, a.Command.ReqID)
 			n.pmu.Unlock()
 			if ok {
-				ch <- applyResult{value: value, found: found, index: a.Index}
+				ch <- applyResult{value: value, found: found, index: a.Index, err: a.Err, snapshot: a.Snapshot}
 			}
 		}
 	}
@@ -252,10 +324,16 @@ func (n *Node) propose(ctx context.Context, cmd multiraft.Command) (applyResult,
 	if err != nil {
 		return applyResult{}, nil, err
 	}
+	return n.proposeGroup(ctx, g, cmd)
+}
+
+// proposeGroup also supports participant decisions addressed by range ID,
+// which need not contain a routing key.
+func (n *Node) proposeGroup(ctx context.Context, g *multiraft.Group, cmd multiraft.Command) (applyResult, *multiraft.Group, error) {
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.RequestTimeout)
 	defer cancel()
 
-	cmd.ReqID = fmt.Sprintf("%d-%d", n.cfg.NodeID, n.reqSeq.Add(1))
+	cmd.ReqID = fmt.Sprintf("%s-%d", n.reqPrefix, n.reqSeq.Add(1))
 	ch := make(chan applyResult, 1)
 	n.pmu.Lock()
 	n.pending[cmd.ReqID] = ch
@@ -280,7 +358,7 @@ func (n *Node) propose(ctx context.Context, cmd multiraft.Command) (applyResult,
 	}
 	select {
 	case res := <-ch:
-		return res, g, nil
+		return res, g, res.err
 	case <-ctx.Done():
 		return applyResult{}, g, ctx.Err()
 	}

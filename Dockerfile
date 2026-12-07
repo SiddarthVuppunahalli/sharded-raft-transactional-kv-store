@@ -8,7 +8,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -o /out/kvnode ./cmd/kvnode \
  && CGO_ENABLED=0 go build -o /out/kvctl ./cmd/kvctl \
- && CGO_ENABLED=0 go build -o /out/kvbench ./cmd/kvbench
+ && CGO_ENABLED=0 go build -o /out/kvbench ./cmd/kvbench \
+ && CGO_ENABLED=0 go build -o /out/kvmigrate ./cmd/kvmigrate
 
 FROM alpine:3.22
 RUN apk add --no-cache iproute2 iptables bash

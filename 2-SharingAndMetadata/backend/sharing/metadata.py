@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
+
+
+# Records use canonical sorted participant/acknowledgment arrays. Keep completed
+# history durable while indexing only the work recovery still needs to deliver.
+OUTSTANDING_PREDICATE = (
+    "json_extract(record, '$.status') = 'PENDING' OR "
+    "json_extract(record, '$.acknowledged') != json_extract(record, '$.participants')"
+)
 
 
 class MetadataError(ValueError):
@@ -47,8 +56,21 @@ class MetadataStore:
                 id INTEGER PRIMARY KEY CHECK (id = 1), timestamp INTEGER NOT NULL
             );
             INSERT OR IGNORE INTO metadata_clock VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS transaction_lease_clock (
+                id INTEGER PRIMARY KEY CHECK (id = 1), tick INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO transaction_lease_clock VALUES (1, 0);
+            CREATE TABLE IF NOT EXISTS transactions (
+                txn_id TEXT PRIMARY KEY,
+                record TEXT NOT NULL
+            );
             """
         )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS transactions_outstanding ON transactions(txn_id) WHERE "
+            + OUTSTANDING_PREDICATE
+        )
+        self.db.commit()
 
     def close(self) -> None:
         with self.lock:
@@ -171,8 +193,19 @@ class MetadataStore:
                         if entry["command"].get("type") == "next_timestamp":
                             self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
                             result = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
+                        elif entry["command"].get("type", "").startswith("txn_"):
+                            result = self.apply_transaction(entry["command"])
                         else:
-                            ranges = apply_command(ranges, version, entry["command"])
+                            updated = apply_command(ranges, version, entry["command"])
+                            # Retained history pins physical range identity, even
+                            # after all acks: old snapshots/retries still need it.
+                            old = {r["id"]: range_binding(r) for r in ranges}
+                            new = {r["id"]: range_binding(r) for r in updated}
+                            protected = {rid for row in self.db.execute("SELECT record FROM transactions")
+                                         for rid in json.loads(row[0])["participants"]}
+                            if any(old.get(rid) != new.get(rid) for rid in protected):
+                                raise MetadataError("transaction topology conflict: retained history pins range boundaries and replicas")
+                            ranges = updated
                             version += 1
                     except MetadataError as exc:
                         result = str(exc)
@@ -183,6 +216,119 @@ class MetadataStore:
                     (version, index, json.dumps(ranges, separators=(",", ":"))),
                 )
         return results
+
+    def transaction(self, txn_id: str) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT record FROM transactions WHERE txn_id=?", (txn_id,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def outstanding_transactions(self) -> list[dict]:
+        with self.lock:
+            return [json.loads(row[0]) for row in self.db.execute(
+                "SELECT record FROM transactions WHERE " + OUTSTANDING_PREDICATE + " ORDER BY txn_id"
+            )]
+
+    def topology_pins(self) -> dict:
+        with self.lock:
+            ids = sorted({rid for row in self.db.execute("SELECT record FROM transactions")
+                          for rid in json.loads(row[0])["participants"]})
+            return dict(pinnedRangeIds=ids, policy="retained-history", onlineChangesSupported=False)
+
+    def apply_transaction(self, command: dict) -> dict:
+        """Only called from apply_committed, in its SQLite transaction and lock.
+
+        All checks precede mutations: a rejected command must have no effects.
+        A final decision and its timestamp are one atomic replicated operation.
+        """
+        if command["type"] == "txn_lease_tick":
+            # Replicated logical time, independent of MVCC timestamps and host
+            # clocks. No quorum means no ticks and no inferred aborts.
+            self.db.execute("UPDATE transaction_lease_clock SET tick=tick+1 WHERE id=1")
+            tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
+            expired = 0
+            for record in self.outstanding_transactions():
+                if record["status"] == "PENDING" and record.get("ownerToken") and record["leaseExpiresAtTick"] <= tick:
+                    record["status"] = "ABORTED"
+                    self.db.execute("UPDATE transactions SET record=? WHERE txn_id=?",
+                                    (json.dumps(record, separators=(",", ":")), record["txnId"]))
+                    expired += 1
+            return {"tick": tick, "expired": expired}
+        txn_id = command.get("txnId")
+        if not isinstance(txn_id, str) or not txn_id or len(txn_id) > 128:
+            raise MetadataError("transaction ID must be 1..128 characters")
+        kind = command["type"]
+        record = self.transaction(txn_id)
+        if kind == "txn_begin":
+            owner = command.get("ownerToken")
+            if owner is not None and (not isinstance(owner, str) or not owner or len(owner) > 128):
+                raise MetadataError("ownerToken must be 1..128 characters")
+            request_hash = command.get("requestHash")
+            if not isinstance(request_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", request_hash):
+                raise MetadataError("requestHash must be a lowercase SHA-256 digest")
+            participants = command.get("participants")
+            if not isinstance(participants, list) or not participants:
+                raise MetadataError("participants must be a nonempty range ID list")
+            participants = sorted(integer(p, "participant range ID") for p in participants)
+            if len(set(participants)) != len(participants):
+                raise MetadataError("duplicate participant range ID")
+            if record:
+                if record["participants"] != participants or record["requestHash"] != request_hash:
+                    raise MetadataError("transaction request and participant set are immutable")
+                if record.get("participantRanges") is not None and command.get("participantRanges") is not None:
+                    if bindings(command["participantRanges"], participants) != record["participantRanges"]:
+                        raise MetadataError("transaction participant ranges are immutable")
+                # Begin never steals ownership or renews an abandoned lease.
+                return record
+            participant_ranges = None
+            if "participantRanges" in command:
+                participant_ranges = bindings(command["participantRanges"], participants)
+                current = {r["id"]: range_binding(r) for r in self.snapshot()["ranges"]}
+                if any(current.get(r["id"]) != r for r in participant_ranges):
+                    raise MetadataError("transaction topology conflict: stale participant ranges")
+            self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
+            timestamp = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
+            record = dict(txnId=txn_id, requestHash=request_hash, participants=participants, acknowledged=[],
+                          startTimestamp=timestamp, commitTimestamp=0, status="PENDING")
+            if participant_ranges is not None:
+                record["participantRanges"] = participant_ranges
+            if owner is not None:
+                tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
+                record.update(ownerToken=owner, leaseExpiresAtTick=tick + 30)
+        elif kind == "txn_renew":
+            if record is None or not record.get("ownerToken") or command.get("ownerToken") != record["ownerToken"]:
+                raise MetadataError("transaction owner is fenced")
+            if record["status"] != "PENDING":
+                return record # terminal retries cannot resurrect the lease
+            tick = self.db.execute("SELECT tick FROM transaction_lease_clock WHERE id=1").fetchone()[0]
+            record["leaseExpiresAtTick"] = tick + 30
+        elif kind == "txn_decide":
+            if record is None:
+                raise MetadataError("transaction must be begun before deciding")
+            decision = command.get("status")
+            if decision not in ("COMMITTED", "ABORTED"):
+                raise MetadataError("decision must be COMMITTED or ABORTED")
+            if record["status"] != "PENDING":
+                if record["status"] != decision:
+                    raise MetadataError("transaction decision is immutable")
+                return record
+            if record.get("ownerToken") and command.get("ownerToken") != record["ownerToken"]:
+                raise MetadataError("transaction owner is fenced")
+            if decision == "COMMITTED":
+                self.db.execute("UPDATE metadata_clock SET timestamp=timestamp+1 WHERE id=1")
+                record["commitTimestamp"] = self.db.execute("SELECT timestamp FROM metadata_clock WHERE id=1").fetchone()[0]
+            record["status"] = decision
+        elif kind == "txn_ack":
+            if record is None or record["status"] == "PENDING":
+                raise MetadataError("cannot acknowledge an undecided transaction")
+            participant = integer(command.get("rangeId"), "participant range ID")
+            if participant not in record["participants"]:
+                raise MetadataError("range is not a transaction participant")
+            record["acknowledged"] = sorted(set(record["acknowledged"] + [participant]))
+        else:
+            raise MetadataError("unknown transaction command")
+        self.db.execute("INSERT OR REPLACE INTO transactions VALUES (?, ?)",
+                        (txn_id, json.dumps(record, separators=(",", ":"))))
+        return record
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -260,6 +406,21 @@ def public_range(item: dict) -> dict:
         "replicaIds": item["replicaIds"],
         "leaderId": item["leaderId"],
     }
+
+
+def range_binding(item: dict) -> dict:
+    checked = prepare_range(item)
+    return dict(id=checked["id"], startKey=checked["startKey"], endKey=checked["endKey"],
+                replicaIds=sorted(checked["replicaIds"]))
+
+
+def bindings(items, participants: list[int]) -> list[dict]:
+    if not isinstance(items, list) or not items:
+        raise MetadataError("participantRanges must be a nonempty descriptor list")
+    result = sorted((range_binding(item) for item in items), key=lambda item: item["id"])
+    if [r["id"] for r in result] != participants:
+        raise MetadataError("participantRanges must match the complete participant set")
+    return result
 
 
 def apply_command(ranges: list[dict], version: int, command: dict) -> list[dict]:

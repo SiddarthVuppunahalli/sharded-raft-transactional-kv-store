@@ -4,7 +4,7 @@
 //	       --peers 1=kv1:7000,2=kv2:7000,3=kv3:7000 --splits m
 //
 // Every flag can also be set through an environment variable (KV_ID,
-// KV_LISTEN, KV_PEERS, KV_SPLITS, KV_REQUEST_TIMEOUT, KV_DATA_DIR, KV_HTTP_LISTEN, KV_HTTP_PEERS, KV_METADATA_URL), which is what the
+// KV_LISTEN, KV_PEERS, KV_SPLITS, KV_REQUEST_TIMEOUT, KV_DATA_DIR, KV_HTTP_LISTEN, KV_HTTP_PEERS, KV_METADATA_URL, KV_METADATA_URLS), which is what the
 // Docker Compose deployment uses.
 package main
 
@@ -38,10 +38,15 @@ func main() {
 	listen := flag.String("listen", env("KV_LISTEN", ":7000"), "listen address")
 	peers := flag.String("peers", env("KV_PEERS", "1=localhost:7000"), "comma-separated id=host:port for all nodes, including this one")
 	splits := flag.String("splits", env("KV_SPLITS", "m"), "comma-separated split keys; N splits create N+1 ranges")
+	layout := flag.String("range-layout-json", env("KV_RANGE_LAYOUT_JSON", ""), "optional complete static range/replica layout JSON; overrides splits")
 	dataDir := flag.String("data-dir", env("KV_DATA_DIR", ""), "directory for Pebble storage (empty = in-memory)")
 	httpListen := flag.String("http-listen", env("KV_HTTP_LISTEN", ""), "HTTP range API listen address for the metadata router, e.g. :8080 (empty = disabled)")
 	httpPeers := flag.String("http-peers", env("KV_HTTP_PEERS", ""), "id=host:port HTTP addresses of all nodes (default: --peers hosts with the --http-listen port)")
-	metadataURL := flag.String("metadata-url", env("KV_METADATA_URL", ""), "metadata service base URL; when set, this node reports range leadership changes (set_leader)")
+	metadataURL := flag.String("metadata-url", env("KV_METADATA_URL", ""), "preferred metadata service base URL; enables range leadership reporting")
+	metadataURLs := flag.String("metadata-urls", env("KV_METADATA_URLS", ""), "comma-separated replica base URLs of the same metadata cluster, in fallback order")
+	transactions := flag.Bool("transactions", env("KV_TRANSACTIONS", "false") == "true", "enable durable public transactions (requires metadata URL and data directory)")
+	recovery := flag.Bool("transaction-recovery", env("KV_TXN_RECOVERY", "false") == "true", "enable coordinator leases (requires metadata lease API support)")
+	topology := flag.Bool("txn-topology-fencing", env("KV_TXN_TOPOLOGY_FENCING", "false") == "true", "bind transaction range identities (requires metadata topology support)")
 	timeout := flag.Duration("request-timeout", mustDur(env("KV_REQUEST_TIMEOUT", "2s")), "per-request raft commit timeout")
 	flag.Parse()
 
@@ -70,16 +75,29 @@ func main() {
 			httpPeerMap[id] = net.JoinHostPort(host, port)
 		}
 	}
+	ranges := RangesFromSplits(*splits)
+	var replicas map[uint64][]uint64
+	if *layout != "" {
+		ranges, replicas, err = multiraft.ParseLayout(*layout)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	node, err := server.NewNode(server.Config{
-		NodeID:         *id,
-		ListenAddr:     *listen,
-		Peers:          peerMap,
-		Ranges:         RangesFromSplits(*splits),
-		RequestTimeout: *timeout,
-		DataDir:        *dataDir,
-		HTTPListenAddr: *httpListen,
-		HTTPPeers:      httpPeerMap,
-		MetadataURL:    *metadataURL,
+		NodeID:                    *id,
+		ListenAddr:                *listen,
+		Peers:                     peerMap,
+		Ranges:                    ranges,
+		RangeReplicas:             replicas,
+		RequestTimeout:            *timeout,
+		DataDir:                   *dataDir,
+		HTTPListenAddr:            *httpListen,
+		HTTPPeers:                 httpPeerMap,
+		MetadataURL:               *metadataURL,
+		MetadataURLs:              strings.FieldsFunc(*metadataURLs, func(r rune) bool { return r == ',' }),
+		EnableTransactions:        *transactions,
+		EnableTransactionRecovery: *recovery,
+		EnableTopologyFencing:     *topology,
 	})
 	if err != nil {
 		log.Fatal(err)

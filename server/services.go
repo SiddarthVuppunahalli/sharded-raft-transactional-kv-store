@@ -37,6 +37,30 @@ func (s *kvService) Get(ctx context.Context, req *kvpb.GetRequest) (*kvpb.GetRes
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
+	if req.ReadTimestamp != nil && req.ReadTimestamp.Logical != 0 {
+		return nil, status.Error(codes.InvalidArgument, "only monotonic timestamps are supported")
+	}
+	if s.n.txns != nil {
+		g, err := s.n.manager.Lookup(string(req.Key))
+		if err != nil {
+			return &kvpb.GetResponse{RoutingError: &kvpb.RoutingError{Code: kvpb.RoutingError_RANGE_NOT_FOUND}}, nil
+		}
+		if routing := s.n.participantRouting(g.Descriptor().ID); routing != nil {
+			return &kvpb.GetResponse{RoutingError: routing}, nil
+		}
+		timestamp := uint64(0)
+		if req.ReadTimestamp != nil {
+			timestamp = req.ReadTimestamp.WallTime
+		}
+		value, err := s.n.transactionalRead(ctx, string(req.Key), timestamp)
+		if err != nil {
+			return nil, transactionError(err)
+		}
+		return &kvpb.GetResponse{Found: value.Found, Value: value.Value, RangeId: g.Descriptor().ID}, nil
+	}
+	if req.ReadTimestamp != nil && req.ReadTimestamp.WallTime != 0 {
+		return nil, status.Error(codes.FailedPrecondition, "snapshot reads require transaction mode")
+	}
 	res, g, err := s.n.propose(ctx, multiraft.Command{Op: "get", Key: string(req.Key)})
 	if err != nil {
 		return nil, toStatus(err)
@@ -48,6 +72,16 @@ func (s *kvService) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutRes
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
+	if s.n.txns != nil {
+		if err := s.n.transactionalWrite(ctx, "put", string(req.Key), req.Value, req.RequestId); err != nil {
+			return nil, transactionError(err)
+		}
+		res := &kvpb.PutResponse{}
+		if g, err := s.n.manager.Lookup(string(req.Key)); err == nil {
+			res.RangeId = g.Descriptor().ID
+		}
+		return res, nil
+	}
 	res, g, err := s.n.propose(ctx, multiraft.Command{Op: "put", Key: string(req.Key), Value: req.Value})
 	if err != nil {
 		return nil, toStatus(err)
@@ -58,6 +92,16 @@ func (s *kvService) Put(ctx context.Context, req *kvpb.PutRequest) (*kvpb.PutRes
 func (s *kvService) Delete(ctx context.Context, req *kvpb.DeleteRequest) (*kvpb.DeleteResponse, error) {
 	if len(req.Key) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
+	}
+	if s.n.txns != nil {
+		if err := s.n.transactionalWrite(ctx, "delete", string(req.Key), nil, req.RequestId); err != nil {
+			return nil, transactionError(err)
+		}
+		res := &kvpb.DeleteResponse{}
+		if g, err := s.n.manager.Lookup(string(req.Key)); err == nil {
+			res.RangeId = g.Descriptor().ID
+		}
+		return res, nil
 	}
 	res, g, err := s.n.propose(ctx, multiraft.Command{Op: "delete", Key: string(req.Key)})
 	if err != nil {
@@ -83,10 +127,7 @@ func (s *adminService) Status(context.Context, *kvpb.StatusRequest) (*kvpb.Statu
 	for _, g := range s.n.manager.Groups() {
 		st := g.Status()
 		d := g.Descriptor()
-		ids := make([]uint64, 0, len(s.n.cfg.Peers))
-		for id := range s.n.cfg.Peers {
-			ids = append(ids, id)
-		}
+		ids := configuredReplicaIDs(s.n.cfg, d.ID)
 		resp.Ranges = append(resp.Ranges, &kvpb.RangeStatus{
 			Range:        &kvpb.RangeDescriptor{RangeId: d.ID, StartKey: []byte(d.StartKey), EndKey: []byte(d.EndKey), ReplicaNodeIds: ids},
 			LeaderNodeId: st.Lead,

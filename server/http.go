@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // HTTP range API used by the metadata router (Part 2). Contract agreed in
@@ -35,6 +38,7 @@ type executeRequest struct {
 	Key             string `json:"key"`
 	Value           string `json:"value"`
 	MetadataVersion int64  `json:"metadataVersion"`
+	RequestID       string `json:"requestId,omitempty"`
 }
 
 type executeResponse struct {
@@ -88,6 +92,17 @@ type rangeMetadata struct {
 // HTTPHandler returns the HTTP range API for this node.
 func (n *Node) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
+	registerCrashInspection(mux, n)
+	mux.HandleFunc("GET /_debug/transactions/events", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if !transactions.TraceID(id) {
+			http.Error(w, "invalid demo transaction ID", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(n.traceLog.Read(id))
+	})
 	mux.HandleFunc("/_range/execute", n.handleExecute)
 	mux.HandleFunc("/_range/stats", n.handleStats)
 	mux.HandleFunc("/_range/metadata", n.handleMetadata)
@@ -157,12 +172,26 @@ func (n *Node) handleExecute(w http.ResponseWriter, r *http.Request) {
 	if op == "put" {
 		cmd.Value = []byte(req.Value)
 	}
-	res, _, err := n.propose(r.Context(), cmd)
+	var res applyResult
+	var err error
+	if n.txns != nil {
+		if op == "get" {
+			var value transactions.Value
+			value, err = n.transactionalRead(r.Context(), req.Key, 0)
+			res.value, res.found = value.Value, value.Found
+		} else {
+			err = n.transactionalWrite(r.Context(), op, req.Key, []byte(req.Value), req.RequestID)
+		}
+	} else {
+		res, _, err = n.propose(r.Context(), cmd)
+	}
 	if err != nil {
 		switch {
+		case errors.Is(err, transactions.ErrConflict), status.Code(err) == codes.Aborted, status.Code(err) == codes.FailedPrecondition:
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "transaction_aborted", Detail: err.Error(), RangeID: req.RangeID})
 		case errors.Is(err, errNoLeader):
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "no_leader", Detail: err.Error(), RangeID: req.RangeID})
-		case errors.Is(err, context.DeadlineExceeded):
+		case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded:
 			writeJSON(w, http.StatusGatewayTimeout, errorResponse{Error: "timeout", Detail: "raft commit timed out; outcome unknown", RangeID: req.RangeID})
 		default:
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "unavailable", Detail: err.Error(), RangeID: req.RangeID})
@@ -214,7 +243,7 @@ func (n *Node) handleStats(w http.ResponseWriter, r *http.Request) {
 	st := g.Status()
 	out := rangeStats{
 		RangeID: id, LeaderNodeID: st.Lead, CommitIndex: st.Commit,
-		AppliedIndex: n.appliedIndexOf(id), ReplicaCount: len(n.cfg.Peers),
+		AppliedIndex: n.appliedIndexOf(id), ReplicaCount: len(configuredReplicaIDs(n.cfg, id)),
 	}
 	switch sm := n.sm.(type) {
 	case *pebbleStateMachine:
@@ -279,10 +308,7 @@ func (n *Node) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		e := d.EndKey
 		out.EndKey = &e
 	}
-	ids := make([]uint64, 0, len(n.cfg.Peers))
-	for pid := range n.cfg.Peers {
-		ids = append(ids, pid)
-	}
+	ids := configuredReplicaIDs(n.cfg, id)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, pid := range ids {
 		role := "follower"

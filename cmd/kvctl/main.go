@@ -19,9 +19,14 @@ import (
 
 func main() {
 	addrs := flag.String("addrs", envOr("KV_ADDRS", "localhost:7001,localhost:7002,localhost:7003"), "comma-separated node addresses ordered by node id")
-	timeout := flag.Duration("timeout", 5*time.Second, "overall command timeout")
+	timeout := flag.Duration("timeout", client.DefaultOperationTimeout, "overall command timeout")
+	attemptTimeout := flag.Duration("attempt-timeout", client.DefaultAttemptTimeout, "timeout for each gRPC attempt")
+	probeWriteTimeout := flag.Duration("probe-write-timeout", client.DefaultOperationTimeout, "readiness/failover: timeout for each verification write including retries")
 	httpURL := flag.String("http-url", envOr("KV_HTTP_URL", ""), "use the metadata router's HTTP API at this base URL for get/put")
 	flag.Parse()
+	if *attemptTimeout <= 0 || *probeWriteTimeout <= 0 {
+		check(fmt.Errorf("attempt-timeout and probe-write-timeout must be positive"))
+	}
 	args := flag.Args()
 	if len(args) == 0 {
 		usage()
@@ -30,6 +35,7 @@ func main() {
 	c, err := client.New(list)
 	check(err)
 	defer c.Close()
+	c.AttemptTimeout = *attemptTimeout
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	_ = c.Refresh(ctx)
@@ -102,15 +108,14 @@ func main() {
 		need(args, 2)
 		rid, err := strconv.ParseUint(args[1], 10, 64)
 		check(err)
-		failoverProbe(ctx, c, list, rid)
+		failoverProbe(ctx, c, list, rid, *probeWriteTimeout)
 	case "wait-ready":
 		// Blocks until every range has a leader and a write succeeds.
 		for ctx.Err() == nil {
 			_ = c.Refresh(ctx)
 			ls := c.Leaders(ctx)
-			st, err := c.Status(ctx, list[0])
-			if err == nil && len(ls) == len(st.Ranges) && len(ls) > 0 {
-				pctx, pcancel := context.WithTimeout(ctx, time.Second)
+			if len(ls) == c.RangeCount() && len(ls) > 0 {
+				pctx, pcancel := context.WithTimeout(ctx, *probeWriteTimeout)
 				err = c.Put(pctx, []byte("__ready"), []byte("1"))
 				pcancel()
 				if err == nil {
@@ -127,7 +132,7 @@ func main() {
 	}
 }
 
-func failoverProbe(ctx context.Context, c *client.Client, list []string, rid uint64) {
+func failoverProbe(ctx context.Context, c *client.Client, list []string, rid uint64, writeTimeout time.Duration) {
 	old := c.Leaders(ctx)[rid]
 	if old == 0 {
 		check(fmt.Errorf("range %d has no leader", rid))
@@ -168,6 +173,7 @@ func failoverProbe(ctx context.Context, c *client.Client, list []string, rid uin
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	check(ctx.Err())
 	fmt.Fprintf(os.Stderr, "probe: leader %d lost at %s\n", old, t0.Format("15:04:05.000"))
 	// Phase 2: a different node reports itself leader.
 	var newLeader uint64
@@ -189,6 +195,7 @@ func failoverProbe(ctx context.Context, c *client.Client, list []string, rid uin
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
+	check(ctx.Err())
 	fmt.Fprintf(os.Stderr, "probe: new leader %d at %s\n", newLeader, t1.Format("15:04:05.000"))
 	// Phase 3: first successful write to a key in this range.
 	key := []byte(fmt.Sprintf("failover-probe-%d", time.Now().UnixNano()))
@@ -201,7 +208,7 @@ func failoverProbe(ctx context.Context, c *client.Client, list []string, rid uin
 	}
 	_ = c.Refresh(ctx)
 	for ctx.Err() == nil {
-		wctx, cancel := context.WithTimeout(ctx, time.Second)
+		wctx, cancel := context.WithTimeout(ctx, writeTimeout)
 		err = c.Put(wctx, key, []byte("1"))
 		cancel()
 		if err != nil {

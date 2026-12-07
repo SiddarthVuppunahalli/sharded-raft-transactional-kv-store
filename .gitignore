@@ -6,3 +6,15 @@
 2-SharingAndMetadata/tests/test_routing.py
 .router/
 .idea/
+
+# Local commit helpers are not project deliverables.
+scripts/commit-*-checkpoint.ps1
+
+# Local validation outputs and old scratch copies; sources live in scripts/validation.
+.local-tests/
+
+**/__pycache__/
+*.pyc
+
+# Local data backups contain database state and configuration.
+.local-backups/

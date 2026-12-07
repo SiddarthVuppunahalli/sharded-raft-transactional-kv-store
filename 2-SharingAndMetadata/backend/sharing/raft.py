@@ -8,7 +8,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .metadata import MetadataStore
@@ -48,6 +48,11 @@ class RaftNode:
         self.proposal_lock = threading.Lock()
         self.round_lock = threading.Lock()
         self.stop_event = threading.Event()
+        # One outstanding RPC per peer. A blocked DNS/connect call must neither
+        # hold up a healthy quorum nor accumulate unbounded background requests.
+        self.peer_pool = ThreadPoolExecutor(max_workers=max(1, len(peers) - 1))
+        self.peer_work_lock = threading.Lock()
+        self.peer_work = {}
         term, voted_for, commit, last_index, _ = store.raft_state()
         self.term = term
         self.voted_for = voted_for
@@ -70,6 +75,39 @@ class RaftNode:
 
     def close(self) -> None:
         self.stop_event.set()
+        with self.lock:
+            pass # wait for any current storage mutation; workers check stop
+        with self.peer_work_lock:
+            self.peer_pool.shutdown(wait=False, cancel_futures=True)
+
+    def _quorum_round(self, peers, operation) -> int:
+        """Count only fresh replies for this round; never wait on a minority.
+
+        An RPC left over from an earlier round can advance replication state,
+        but cannot satisfy a later read barrier or vote. Skip busy peers rather
+        than reusing their old replies or queueing another RPC behind them.
+        """
+        pending = set()
+        with self.peer_work_lock:
+            if self.stop_event.is_set():
+                return 0
+            for peer in peers:
+                old = self.peer_work.get(peer)
+                if old is not None and not old.done():
+                    continue
+                future = self.peer_pool.submit(operation, peer)
+                self.peer_work[peer] = future
+                pending.add(future)
+        acknowledgments = 1
+        deadline = time.monotonic() + 0.45
+        while pending and acknowledgments < self.majority:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self.stop_event.is_set():
+                break
+            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            for future in done:
+                acknowledgments += bool(future.result())
+        return acknowledgments
 
     def _reset_election_deadline(self) -> None:
         # A stable per-node offset reduces simultaneous elections in local demos.
@@ -100,7 +138,6 @@ class RaftNode:
             _, _, _, last_index, _ = self.store.raft_state()
             last_term = self.store.log_term(last_index) or 0
 
-        votes = 1
         request = {
             "term": election_term,
             "candidateId": self.id,
@@ -108,20 +145,19 @@ class RaftNode:
             "lastLogTerm": last_term,
         }
         others = [peer for peer in self.peers if peer != self.id]
-        with ThreadPoolExecutor(max_workers=max(1, len(others))) as pool:
-            replies = list(pool.map(lambda peer: self._rpc(peer, "/_raft/vote", request), others))
-        for reply in replies:
-            if not reply:
-                continue
+        def vote(peer):
+            reply = self._rpc(peer, "/_raft/vote", request)
+            if not reply or self.stop_event.is_set():
+                return False
             reply_term = int(reply.get("term", 0))
             if reply_term > election_term:
                 self._step_down(reply_term)
-                return
-            if reply.get("voteGranted"):
-                votes += 1
+            return reply_term == election_term and bool(reply.get("voteGranted"))
+
+        votes = self._quorum_round(others, vote)
 
         with self.lock:
-            if self.role != "candidate" or self.term != election_term or votes < self.majority:
+            if self.stop_event.is_set() or self.role != "candidate" or self.term != election_term or votes < self.majority:
                 return
             self.role = "leader"
             self.leader_id = self.id
@@ -136,7 +172,7 @@ class RaftNode:
 
     def _step_down(self, term: int) -> None:
         with self.lock:
-            if term < self.term:
+            if self.stop_event.is_set() or term < self.term:
                 return
             if term > self.term:
                 self.term = term
@@ -220,7 +256,7 @@ class RaftNode:
     def _replicate_peer(self, peer_id: int) -> bool:
         for _ in range(8):
             with self.lock:
-                if self.role != "leader":
+                if self.stop_event.is_set() or self.role != "leader":
                     return False
                 term = self.term
                 next_index = self.next_index.get(peer_id, 1)
@@ -239,13 +275,13 @@ class RaftNode:
                     "leaderCommit": self.commit_index,
                 }
             reply = self._rpc(peer_id, "/_raft/append", request)
-            if not reply:
+            if not reply or self.stop_event.is_set():
                 return False
             if int(reply.get("term", 0)) > term:
                 self._step_down(int(reply["term"]))
                 return False
             with self.lock:
-                if self.role != "leader" or self.term != term:
+                if self.stop_event.is_set() or self.role != "leader" or self.term != term:
                     return False
                 if reply.get("success"):
                     matched = int(reply.get("matchIndex", previous_index + len(entries)))
@@ -265,11 +301,9 @@ class RaftNode:
                     return 0
                 round_term = self.term
                 peers = [peer for peer in self.peers if peer != self.id]
-            with ThreadPoolExecutor(max_workers=max(1, len(peers))) as pool:
-                outcomes = list(pool.map(self._replicate_peer, peers))
-            acknowledgments = 1 + sum(outcomes)
+            acknowledgments = self._quorum_round(peers, self._replicate_peer)
             with self.lock:
-                if self.role != "leader" or self.term != round_term:
+                if self.stop_event.is_set() or self.role != "leader" or self.term != round_term:
                     return 0
                 last_index = self.store.raft_state()[3]
                 matches = {self.id: last_index, **self.match_index}
@@ -285,10 +319,8 @@ class RaftNode:
                     self.store.set_commit_index(new_commit)
             if new_commit > 0:
                 self.results.update(self.store.apply_committed())
-                # Notify replicas that the newly replicated entries are committed.
-                if acknowledgments >= self.majority:
-                    with ThreadPoolExecutor(max_workers=max(1, len(peers))) as pool:
-                        list(pool.map(self._replicate_peer, peers))
+                # The next heartbeat/round propagates leaderCommit. A second
+                # synchronous fan-out would again wait behind a dead minority.
             return acknowledgments
         finally:
             self.round_lock.release()
@@ -300,16 +332,16 @@ class RaftNode:
             term = self.term
         acknowledgments = self.replicate_round()
         with self.lock:
-            current_term_committed = any(
-                self.store.log_term(index) == term
-                for index in range(self.commit_index, 0, -1)
-            )
+            # Raft log terms are nondecreasing. If any committed entry is from
+            # this term, the committed tip is too. Inspecting just the tip also
+            # bounds work while a newly elected leader's no-op is uncommitted.
+            current_term_committed = self.commit_index > 0 and self.store.log_term(self.commit_index) == term
             if self.role != "leader" or self.term != term:
                 raise RuntimeError("Raft leadership changed during read")
             if acknowledgments < self.majority or not current_term_committed:
                 raise RuntimeError("Raft majority is unavailable")
 
-    def propose(self, command: dict) -> int | None:
+    def propose(self, command: dict) -> dict | int | None:
         with self.proposal_lock:
             with self.lock:
                 if self.role != "leader":

@@ -1,0 +1,76 @@
+# Opt-in persistent, replicated metadata cluster. Use instead of router.sh:
+# docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml up -d --build
+# Register the initial range map after the cluster elects its leaders.
+x-metadata: &metadata
+  image: kvstore-metadata:dev
+  networks: [kvnet]
+  healthcheck:
+    test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/metadata/ranges', timeout=2)"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 10s
+  environment: &metadata-env
+    METADATA_PEERS: 1=metadata:9090,2=metadata2:9090,3=metadata3:9090
+    METADATA_HTTP_PEERS: 1=metadata:8080,2=metadata2:8080,3=metadata3:8080
+    RANGE_NODES: 1=kv1:8080,2=kv2:8080,3=kv3:8080
+
+services:
+  kv1:
+    environment:
+      KV_TRANSACTIONS: "true"
+      KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
+      KV_METADATA_URLS: http://metadata:8080,http://metadata2:8080,http://metadata3:8080
+    volumes: [kv1-txn-data:/data]
+  kv2:
+    # kv1 builds the shared tag. Concurrent exports of one tag can collide.
+    build: !reset null
+    pull_policy: never
+    environment:
+      KV_TRANSACTIONS: "true"
+      KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
+      KV_METADATA_URLS: http://metadata:8080,http://metadata2:8080,http://metadata3:8080
+    volumes: [kv2-txn-data:/data]
+  kv3:
+    build: !reset null
+    pull_policy: never
+    environment:
+      KV_TRANSACTIONS: "true"
+      KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
+      KV_METADATA_URLS: http://metadata:8080,http://metadata2:8080,http://metadata3:8080
+    volumes: [kv3-txn-data:/data]
+  metadata:
+    <<: *metadata
+    build:
+      context: .
+      dockerfile: 2-SharingAndMetadata/Dockerfile
+    environment:
+      <<: *metadata-env
+      METADATA_NODE_ID: "1"
+    volumes: [metadata1-txn-data:/data]
+    ports: ["127.0.0.1:18080:8080"]
+  metadata2:
+    <<: *metadata
+    pull_policy: never
+    environment:
+      <<: *metadata-env
+      METADATA_NODE_ID: "2"
+    volumes: [metadata2-txn-data:/data]
+  metadata3:
+    <<: *metadata
+    pull_policy: never
+    environment:
+      <<: *metadata-env
+      METADATA_NODE_ID: "3"
+    volumes: [metadata3-txn-data:/data]
+
+volumes:
+  kv1-txn-data:
+  kv2-txn-data:
+  kv3-txn-data:
+  metadata1-txn-data:
+  metadata2-txn-data:
+  metadata3-txn-data:
