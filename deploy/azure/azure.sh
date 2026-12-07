@@ -184,9 +184,11 @@ deploy_one() {
   on "$n" 'cloud-init status --wait >/dev/null 2>&1 || true; until docker info >/dev/null 2>&1 || sudo docker info >/dev/null 2>&1; do sleep 3; done'
   git -C "$ROOT" archive --format=tar HEAD | on "$n" 'rm -rf ~/kvstore && mkdir -p ~/kvstore && tar -x -C ~/kvstore'
   env_file "$n" | on "$n" 'cat > ~/kvstore/deploy/azure/.env'
-  local profile=""
-  [ "$n" = 1 ] && profile="--profile ui"
-  on "$n" "cd ~/kvstore/deploy/azure && sudo docker compose $profile --env-file .env -f node-compose.yml up -d --build" >"$HERE/.deploy-$n.log" 2>&1 \
+  local profile="" recreate=""
+  # The UI and proxy bind-mount files from ~/kvstore, which was just replaced;
+  # recreate them so they see the new files, not the deleted directory.
+  [ "$n" = 1 ] && profile="--profile ui" && recreate="&& sudo docker compose $profile --env-file .env -f node-compose.yml up -d --force-recreate ui proxy"
+  on "$n" "cd ~/kvstore/deploy/azure && sudo docker compose $profile --env-file .env -f node-compose.yml up -d --build $recreate" >"$HERE/.deploy-$n.log" 2>&1 \
     || { tail -20 "$HERE/.deploy-$n.log"; die "deploy on kv$n failed (log: $HERE/.deploy-$n.log)"; }
   echo "kv$n deployed"
 }
