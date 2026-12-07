@@ -145,10 +145,11 @@ cmd_allow_ssh() {
 site_address() { echo "$(cat "$SITE").$LOCATION.cloudapp.azure.com"; }
 
 ensure_admin() {
-  [ -s "$ADMIN" ] && return 0
-  local pw; pw="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)"
-  (umask 077; printf 'admin:%s\n%s\n' "$pw" \
-    "$(docker run --rm caddy:2 caddy hash-password --plaintext "$pw" | tr -d '\r')" >"$ADMIN")
+  [ -n "$(sed -n 2p "$ADMIN" 2>/dev/null)" ] && return 0
+  local pw hash; pw="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)"
+  hash="$(docker run --rm caddy:2 caddy hash-password --plaintext "$pw" | tr -d '\r')"
+  case "$hash" in \$2*) ;; *) die "could not hash the admin password (is Docker running?)" ;; esac
+  (umask 077; printf 'admin:%s\n%s\n' "$pw" "$hash" >"$ADMIN")
 }
 
 env_file() {
