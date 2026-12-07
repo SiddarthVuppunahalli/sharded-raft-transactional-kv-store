@@ -23,6 +23,7 @@ func main() {
 	addresses := flag.String("addrs", "localhost:7001,localhost:7002,localhost:7003", "gRPC peers ordered by node ID")
 	metadata := flag.String("metadata-urls", "http://localhost:18080", "comma-separated replicas of the same metadata cluster")
 	attemptTimeout := flag.Duration("attempt-timeout", client.DefaultAttemptTimeout, "timeout for each gRPC operation attempt")
+	traceAddresses := flag.String("node-http-urls", "http://localhost:8081,http://localhost:8082,http://localhost:8083", "KV HTTP endpoints for demo transaction traces")
 	flag.Parse()
 	if *attemptTimeout <= 0 {
 		log.Fatal("attempt-timeout must be positive")
@@ -57,6 +58,11 @@ func main() {
 	defer reader.Close()
 	reader.AttemptTimeout = *attemptTimeout
 	s := &demoServer{kv: kv, journal: &transactions.HTTPJournal{Endpoints: pool}, metadata: metadataAPI, clock: metadataAPI, reader: reader, addrs: addrs, metadataURLs: urls, probeClient: &http.Client{Timeout: 1500 * time.Millisecond}}
+	s.traceURLs, err = parseTraceURLs(*traceAddresses)
+	if err != nil {
+		log.Fatal(err)
+	}
+	s.traceClient = &http.Client{Timeout: 900 * time.Millisecond}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := kv.Refresh(ctx); err != nil {
 		log.Printf("cluster not ready yet: %v", err)
@@ -73,6 +79,7 @@ func (s *demoServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("GET /api/cluster", s.cluster)
 	mux.HandleFunc("GET /api/transaction", s.transaction)
+	mux.HandleFunc("GET /api/trace", s.trace)
 	mux.HandleFunc("GET /api/lookup", s.lookup)
 	mux.HandleFunc("POST /api/snapshots", s.captureSnapshot)
 	mux.HandleFunc("GET /api/snapshots/{id}", s.compareSnapshot)

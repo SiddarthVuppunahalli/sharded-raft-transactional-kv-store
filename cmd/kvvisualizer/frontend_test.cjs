@@ -38,6 +38,7 @@ async function harness() {
   for (const match of html.matchAll(/<select\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)) ids.get(match[1]).value = match[2].match(/<option[^>]*value="([^"]*)"/)?.[1] || '';
   const document = {
     hidden: false,
+    querySelector: selector => selector.startsWith('#') ? ids.get(selector.slice(1)) || null : null,
     getElementById: id => { assert.ok(ids.has(id), 'missing HTML element ' + id); return ids.get(id); },
     createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
     querySelectorAll: selector => selector.startsWith('[data-') ? all.filter(node => new RegExp('(?:^|\\s)' + selector.slice(1, -1) + '(?:=|\\s|$)').test(node.sourceAttrs)) : all.filter(node => node.classList.contains(selector.slice(1)))
@@ -67,7 +68,7 @@ async function harness() {
   };
   const storage = new Map();
   const context = vm.createContext({document, fetch, console, URL, AbortSignal, crypto:crypto.webcrypto, structuredClone, Option:class extends Element {constructor(label, value) {super('option');this.textContent=label;this.value=value;}}, sessionStorage:{getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value)}, setInterval:() => 0});
-  for (const name of ['app.js','benchmark.js','project.js','presentation.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'web',name),'utf8'), context, {filename:name});
+  for (const name of ['app.js','benchmark.js','project.js','presentation.js','trace.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'web',name),'utf8'), context, {filename:name});
   const flush = async () => { for(let i=0;i<6;i++) await new Promise(setImmediate); };
   await flush();
   return {ids, context, flush, records};
@@ -103,9 +104,9 @@ test('dashboard boots and the user can capture, transfer, compare and demonstrat
 test('walkthrough navigation and local result import use the actual controls', async () => {
   const {ids} = await harness();
   ids.get('tour-next').onclick();
-  assert.match(ids.get('tour-title').textContent,/Locate a key/);
+  assert.match(ids.get('tour-title').textContent,/Follow the request/);
   ids.get('tour-next').onclick();
-  assert.equal(ids.get('view-transactions').hidden,false);
+  assert.equal(ids.get('view-recovery').hidden,false);
   ids.get('fault-type').value='partition';ids.get('fault-type').onchange();
   assert.match(ids.get('fault-commands').textContent,/bash faults\/partition.sh isolate kv1/);
   const data={workload:'bank',ok:10,errors:1,duration_sec:10,throughput_ops_per_sec:1,timeline:[{t:0,ok:1,errors:0}],correctness:'UNKNOWN'};
@@ -120,6 +121,7 @@ test('walkthrough navigation and local result import use the actual controls', a
 
 test('routing highlights actual placement and polling does not invent events', async () => {
   const {ids,context} = await harness();
+  ids.get('tab-routing').onclick();
   ids.get('routing-key').value='x-viz-bob';
   await ids.get('routing-form').onsubmit({preventDefault(){}});
   assert.match(ids.get('scene-takeaway').textContent,/belongs to Range 2/);
@@ -148,4 +150,80 @@ test('timeline distinguishes unknown outcomes and actual participant acknowledgm
   assert.match(events,/Outcome not yet confirmed/);
   assert.match(events,/2\/2 ranges acknowledged/);
   assert.doesNotMatch(events,/prepare vote|AppendEntries/);
+});
+
+test('late stream callbacks cannot contaminate a newly selected request', async()=>{
+  const {context,ids}=await harness();
+  vm.runInContext(`
+    var streams=[];
+    var setTimeout=()=>1, clearTimeout=()=>{};
+    class EventSource {
+      constructor(url){this.url=url;this.handlers={};streams.push(this);}
+      addEventListener(kind,handler){this.handlers[kind]=handler;}
+      close(){this.closed=true;}
+      emit(kind,data){this.handlers[kind]({data:JSON.stringify(data)});}
+    }
+    startRequestTrace('viz-first');
+    startRequestTrace('viz-second');
+    var frame={id:'node:1',instance:'node',sequence:1,nodeId:1,transactionId:'viz-first',kind:'prepare_sent',rangeId:1,time:'2026-12-07T20:00:00Z'};
+    streams[0].emit('trace',frame);
+    streams[1].emit('trace',{...frame,transactionId:'viz-second'});
+  `,context);
+  assert.equal(vm.runInContext('streams[0].closed',context),true);
+  assert.equal(vm.runInContext('tracePlayback.events.length',context),1);
+  assert.equal(vm.runInContext('tracePlayback.events[0].transactionId',context),'viz-second');
+  assert.equal(ids.get('trace-current-id').textContent,'viz-second');
+});
+
+
+test('normal SSE reconnect does not permanently label a healthy capture partial',async()=>{
+  const {context,ids}=await harness();
+  vm.runInContext(`
+    var setTimeout=()=>1,clearTimeout=()=>{};
+    class EventSource { constructor(){this.handlers={};} addEventListener(k,h){this.handlers[k]=h;} close(){} }
+    startRequestTrace('viz-reconnect');
+    traceStream.onerror();
+    traceStream.handlers.sources({data:JSON.stringify([{url:'node1',instance:'boot1',available:true}])});
+  `,context);
+  assert.equal(vm.runInContext('tracePartial',context),false);
+  assert.doesNotMatch(ids.get('trace-source-status').textContent,/partial/);
+  ids.get('trace-status').textContent='Old decision';
+  ids.get('trace-replay').onclick();
+  assert.match(ids.get('trace-status').textContent,/Replay ready/);
+  assert.equal(vm.runInContext('tracePlayback.cursor',context),0);
+});
+
+
+test('presentation handoffs preserve request and snapshot without extra mutations',async()=>{
+  const {ids,context,records,flush}=await harness();
+  assert.equal(ids.get('scene-title').textContent,'Make a transfer');
+  assert.equal(ids.get('view-transactions').hidden,false);
+  assert.equal(records.size,0);
+  await ids.get('reset').onclick();
+  ids.get('transfer-form').listeners.submit({preventDefault(){}});await flush();
+  const selectedBefore=vm.runInContext('selected',context);
+  const count=records.size;
+  ids.get('tour-next').onclick();
+  assert.equal(ids.get('view-routing').hidden,false);
+  assert.equal(ids.get('walk-architecture').hidden,false);
+  assert.equal(vm.runInContext('selected',context),selectedBefore);
+  ids.get('tour-next').onclick();
+  assert.equal(ids.get('view-mvcc').hidden,false);
+  assert.equal(ids.get('view-recovery').hidden,false);
+  assert.equal(ids.get('view-transactions').hidden,false);
+  await ids.get('snapshot-capture').onclick();
+  const held=vm.runInContext('heldSnapshot.id',context);
+  ids.get('tour-next').onclick();
+  assert.equal(ids.get('scene-title').textContent,'Verify the outcome');
+  assert.equal(vm.runInContext('heldSnapshot.id',context),held);
+  assert.equal(vm.runInContext('selected',context),selectedBefore);
+  assert.equal(records.size,count);
+  assert.match(ids.get('presentation-evidence').textContent,/COMMITTED.*2\/2 acknowledgments.*Held timestamp/);
+  ids.get('tour-prev').onclick();
+  assert.equal(vm.runInContext('heldSnapshot.id',context),held);
+  ids.get('tour-exit').onclick();
+  assert.equal(vm.runInContext('tourIndex',context),-1);
+  ids.get('tab-routing').onclick();
+  assert.equal(ids.get('view-transactions').hidden,true);
+  assert.equal(records.size,count);
 });

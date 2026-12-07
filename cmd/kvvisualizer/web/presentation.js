@@ -2,7 +2,7 @@
 
 const sceneCopy = {
   routing: ['Where does your key live?', 'A key selects a range. That range has replicas and an elected leader.', 'The same range is replicated across nodes. Its leader can change without moving the key.'],
-  transactions: ['Two shards. One transfer.', 'Move money between ranges and inspect one durable outcome.', 'A committed decision and participant acknowledgments are real evidence. Prepare votes and replication packets are not exposed.'],
+  transactions: ['Two shards. One transfer.', 'Move money between ranges and inspect one durable outcome.', 'Follow the selected request through prepare, durable decision and participant completion. Recorded events are slowed for explanation; Raft packets are not captured.'],
   recovery: ['The leader can fail. The data stays.', 'Inject a fault in your terminal, then watch reachability and leadership change.', 'A reachable status endpoint does not prove quorum. Watch for a new leader and confirm an operation succeeds.'],
   mvcc: ['The past is still readable.', 'Hold a timestamp, change the balances, then read both points in time.', 'Old balances are reread from the database at the held timestamp. They are not a screenshot of earlier values.'],
   overview: ['Inside the system.', 'Architecture notes and the boundaries of the demonstration.', ''],
@@ -53,6 +53,7 @@ function setPresentationScene(name) {
 
 function presentationRouteObserved(result) {
   presentationRoute = result;
+  highlightedRange=String(result.range.id);
   $('topology-request').textContent = result.key;
   $('scene-takeaway').textContent = `${result.key} belongs to Range ${result.range.id}. Metadata points to node ${result.range.leaderId}; the colored replicas below show placement.`;
   observedEvent('Key located in Range ' + result.range.id, result.key + ' · metadata leader hint: node ' + result.range.leaderId);
@@ -78,8 +79,9 @@ function paintPresentationCluster(data, observe = true) {
   if (!data.metadataPeers?.length) meta.append(element('span', 'No individual metadata endpoint observations', 'hint'));
   const nodes = $('topology-nodes'); nodes.replaceChildren();
   for (const node of data.nodes) {
-    const selected = presentationScene === 'routing' && presentationRoute && String(node.id) === String(presentationRoute.range.leaderId);
+    const selected = (presentationScene === 'routing' || tourIndex === 1) && presentationRoute && String(node.id) === String(presentationRoute.range.leaderId);
     const card = element('article', undefined, 'topology-node' + (!node.reachable ? ' offline' : '') + (selected ? ' selected' : ''));
+    card.setAttribute('data-node-id',String(node.id));
     const heading = element('div', undefined, 'node-heading');
     heading.append(element('strong', 'KV ' + node.id), element('i'));
     card.append(heading, element('span', node.reachable ? 'STATUS REACHABLE' : 'UNREACHABLE', 'node-subtitle'));
@@ -89,6 +91,7 @@ function paintPresentationCluster(data, observe = true) {
       const leader = node.reachable && observation?.state === 'StateLeader';
       const other = highlightedRange !== 'all' && highlightedRange !== String(range.id);
       const box = element('div', undefined, `range-unit range-tone-${(Number(range.id) - 1) % 4}` + (leader ? ' is-leader' : '') + (other ? ' dimmed' : ''));
+      box.setAttribute('data-range-id',String(range.id));
       let role = !node.reachable || !observation ? 'State unobserved' : observation.state.replace(/^State/, '');
       if (leader && leaderClaims(data, range.id).length > 1) role = 'Leader claim · disputed';
       box.append(element('strong', 'Range ' + range.id), element('span', leader ? '◆ ' + role : role));
@@ -99,6 +102,7 @@ function paintPresentationCluster(data, observe = true) {
   const legend = $('topology-ranges'); legend.replaceChildren();
   ranges.forEach(range => {
     const chip = element('button', 'Range ' + range.id + '  ' + rangeBounds(range), `range-tone-${(Number(range.id) - 1) % 4}`);
+    chip.setAttribute('data-trace-range',String(range.id));
     chip.setAttribute('aria-label', 'Highlight Range ' + range.id + ' replicas');
     chip.onclick = () => { highlightedRange = highlightedRange === String(range.id) ? 'all' : String(range.id); paintPresentationCluster(projectCluster, false); };
     legend.append(chip);
@@ -117,6 +121,7 @@ function paintPresentationCluster(data, observe = true) {
     observedEvent('Cluster observed', `${reachable}/${data.nodes.length} KV nodes reachable · ${ranges.length} ranges`);
   }
   if (observe) previousCluster = data;
+  paintTourEvidence();
 }
 
 function observePresentationSnapshot(data) {
@@ -132,7 +137,7 @@ function observePresentationActions(actions) {
   const activeIDs = new Set(actions.map(action => action.id));
   for (const id of observedActions.keys()) if (!activeIDs.has(id)) observedActions.delete(id);
   const current = actions.find(action => action.id === selected);
-  if (current && presentationScene === 'transactions') {
+  if (current && (presentationScene === 'transactions' || tourIndex === 2)) {
     const count = current.record?.participants?.length || 0;
     const acks = current.record?.acknowledged?.length || 0;
     $('topology-operation-result').textContent = current.status + (count ? ` · ${acks}/${count} ack` : '');
@@ -157,6 +162,7 @@ function presentationClusterUnavailable() {
   $('topology-health').textContent = 'Previous observations · stale';
   $('topology-health').className = 'pill';
   $('cluster-connection').textContent = 'Cluster refresh unavailable';
+  projectCluster=null;paintTourEvidence();
 }
 
 // Saved browser history is not a new protocol event. Seed it without replaying.
@@ -164,3 +170,6 @@ history.forEach(action => observedActions.set(action.id, action.status + '/' + (
 setPresentationScene('routing');
 if (projectCluster) paintPresentationCluster(projectCluster);
 if (snapshot) observePresentationSnapshot(snapshot);
+
+// Open with the business outcome; navigation never submits a request.
+tourIndex=0;paintTour();

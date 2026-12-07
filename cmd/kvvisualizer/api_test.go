@@ -185,7 +185,7 @@ func TestDemoServesEmbeddedPage(t *testing.T) {
 	if w.Header().Get("Content-Security-Policy") == "" {
 		t.Fatal("missing content policy")
 	}
-	for _, asset := range []string{"app.js", "project.js", "benchmark.js", "presentation.js", "styles.css", "project.css", "presentation.css"} {
+	for _, asset := range []string{"app.js", "project.js", "benchmark.js", "presentation.js", "trace.js", "styles.css", "project.css", "presentation.css"} {
 		w = requestHTTP(t, demoFixture(&fakeDemoKV{}), http.MethodGet, "/"+asset, "")
 		if w.Code != 200 || w.Body.Len() == 0 {
 			t.Fatalf("embedded asset missing: %s", asset)

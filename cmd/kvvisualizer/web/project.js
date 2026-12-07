@@ -8,7 +8,11 @@ let persistenceBaseline = null;
 let importedResults = [];
 let tourIndex = -1;
 
-function switchTab(name, focus = false) {
+function switchTab(name, focus = false, fromTour = false) {
+  if (!fromTour && tourIndex >= 0) {
+    tourIndex = -1;
+    paintTour();
+  }
   const button = $('tab-' + name);
   if (!button) return;
   document.querySelectorAll('[data-tab]').forEach(tab => {
@@ -137,6 +141,10 @@ $('routing-form').onsubmit = async event => {
 };
 
 function updateProjectButtons() {
+  if (!heldSnapshot && !snapshotBusy && snapshot?.initialized && $('mvcc-message').textContent.startsWith('Initialize the accounts')) {
+    $('mvcc-message').textContent='Ready. Capture a snapshot before the external fault or next transfer.';
+  }
+  if (typeof paintTourEvidence === 'function') paintTourEvidence();
   const unresolved = history.some(action => ['SUBMITTED', 'UNKNOWN', 'PENDING'].includes(action.status));
   $('snapshot-capture').disabled = snapshotBusy || busy || unresolved || !snapshot?.initialized;
   $('snapshot-compare').disabled = snapshotBusy || busy || !heldSnapshot;
@@ -294,27 +302,51 @@ $('results-files').onchange = async () => {
 };
 
 const tour = [
-  ['routing', '1 / 4 · Locate a key', 'Trace b-viz-alice, then x-viz-bob. Follow the highlighted range replicas and metadata leader hint.', 'routing-panel'],
-  ['transactions', '2 / 4 · Move money', 'Initialize 100/100, transfer 10 and inspect the decision and both acknowledgments. Total 200 should be preserved.', 'view-transactions'],
-  ['recovery', '3 / 4 · Lose a leader', 'Run a fault in your terminal. Watch node reachability, then leadership. Restore the node and confirm a transfer succeeds.', 'view-recovery'],
-  ['mvcc', '4 / 4 · Read the past', 'Capture a timestamp, make another transfer, then re-read old and latest balances. Both versions are read from the database.', 'mvcc-panel']
+  {tab:'transactions',title:'Make a transfer',description:'Two accounts on different shards. One shared outcome.',text:'Transfer funds across two ranges. Inspect the conserved total, durable decision and participant acknowledgments.'},
+  {tab:'transactions',title:'Follow the request',description:'Trace a transfer from routing to durable completion.',text:'Replay the selected transaction and locate each account to inspect range ownership, preparation, the durable decision and completion.'},
+  {tab:'recovery',title:'Survive a failure',description:'Hold a before-view. Remove one machine. Try a transfer through survivors.',text:'Capture a snapshot before an externally controlled failure. Observe reachability and leadership, test a transfer through survivors, then restore the affected machine.'},
+  {tab:'mvcc',title:'Verify the outcome',description:'An earlier consistent view remains readable after later changes.',text:'Compare the held snapshot with current balances. Inspect the latest transaction decision, participant acknowledgments and conserved total.'}
 ];
-function paintTour() {
-  document.querySelectorAll('.tour-focus').forEach(node => node.classList.remove('tour-focus'));
-  $('tour-prev').disabled = tourIndex <= 0;
-  $('tour-exit').hidden = tourIndex < 0;
-  if (tourIndex < 0) {
-    $('tour-title').textContent = 'Present one experiment at a time';
-    $('tour-text').textContent = 'Follow four scenes. You control actions and terminal faults.';
-    $('tour-next').textContent = 'Start walkthrough'; return;
-  }
-  const [tab, title, text, target] = tour[tourIndex];
-  switchTab(tab);
-  $('tour-title').textContent = title; $('tour-text').textContent = text;
-  $('tour-next').textContent = tourIndex === tour.length - 1 ? 'Finish walkthrough' : 'Next concept';
-  $(target).classList.add('tour-focus');
+function paintTourEvidence() {
+  if (tourIndex < 0) return;
+  const action = history.find(item => item.id === selected);
+  const count = action?.record?.participants?.length || 0;
+  const ack = action?.record?.acknowledged?.length || 0;
+  const decision = action ? `${action.status}${action.observationError?' (journal observation stale)':''}${count ? `; ${ack}/${count} acknowledgments` : ''}` : 'No request selected';
+  const balances = snapshot?.initialized ? `Alice ${snapshot.accounts[0].balance}; Bob ${snapshot.accounts[1].balance}; total ${snapshot.total}` : 'Current balances unavailable or not initialized';
+  const held = heldSnapshot ? `Held timestamp ${heldSnapshot.timestamp}` : 'No before-snapshot captured';
+  const nodes = projectCluster ? `${projectCluster.nodes.filter(n=>n.reachable).length}/${projectCluster.nodes.length} KV endpoints reachable` : 'Cluster observations unavailable';
+  $('presentation-evidence').textContent = [balances,decision,held,nodes].join(' | ');
 }
-$('tour-next').onclick = () => { tourIndex = tourIndex >= tour.length - 1 ? -1 : tourIndex + 1; paintTour(); };
-$('tour-prev').onclick = () => { tourIndex = Math.max(0, tourIndex - 1); paintTour(); };
-$('tour-exit').onclick = () => { tourIndex = -1; paintTour(); };
+function paintTour() {
+  const guided = tourIndex >= 0;
+  $('presentation').setAttribute('data-mode',guided?'presentation':'explore');
+  $('presentation').setAttribute('data-present-step',String(tourIndex));
+  $('walk-architecture').hidden = !guided || tourIndex !== 1;
+  $('tour-prev').disabled = tourIndex <= 0;
+  $('tour-exit').hidden = !guided;
+  document.querySelectorAll('[data-guide-step]').forEach(button => button.setAttribute('aria-current',String(Number(button.dataset.guideStep)===tourIndex)));
+  if (!guided) {
+    $('tour-title').textContent='Explore the system';
+    $('tour-text').textContent='Existing requests, balances and held snapshot stay in this browser while you explore.';
+    $('tour-next').textContent='Guided workflow';
+    $('presentation-evidence').textContent='Select a feature to inspect transactions, routing, recovery or historical reads.';
+    return;
+  }
+  const step=tour[tourIndex];
+  switchTab(step.tab,false,true);
+  const views = tourIndex===1 ? ['transactions','routing'] : tourIndex===2 ? ['transactions','recovery','mvcc'] : tourIndex===3 ? ['transactions','mvcc'] : ['transactions'];
+  document.querySelectorAll('[data-tab]').forEach(tab => $('view-'+tab.dataset.tab).hidden=!views.includes(tab.dataset.tab));
+  $('scene-title').textContent=step.title;
+  $('scene-description').textContent=step.description;
+  $('scene-takeaway').textContent=step.text;
+  $('tour-title').textContent=step.title;
+  $('tour-text').textContent=step.text;
+  $('tour-next').textContent=tourIndex===3?'Finish / explore':`Next: ${tour[tourIndex+1].title.toLowerCase()}`;
+  paintTourEvidence();
+}
+$('tour-next').onclick=()=>{tourIndex=tourIndex>=tour.length-1?-1:tourIndex+1;paintTour();if(tourIndex<0)switchTab('mvcc');};
+$('tour-prev').onclick=()=>{tourIndex=Math.max(0,tourIndex-1);paintTour();};
+$('tour-exit').onclick=()=>{tourIndex=-1;paintTour();switchTab('transactions');};
+document.querySelectorAll('[data-guide-step]').forEach(button=>button.onclick=()=>{tourIndex=Number(button.dataset.guideStep);paintTour();});
 updateProjectButtons();

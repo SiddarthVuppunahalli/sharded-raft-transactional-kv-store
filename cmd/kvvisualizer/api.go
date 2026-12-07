@@ -39,6 +39,8 @@ type demoServer struct {
 	reader       timestampReader
 	metadataURLs []string
 	probeClient  *http.Client
+	traceURLs    []string
+	traceClient  *http.Client
 	snapshotMu   sync.Mutex
 	snapshots    map[string]heldSnapshot
 }

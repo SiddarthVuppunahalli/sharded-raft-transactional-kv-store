@@ -10,6 +10,7 @@ services:
       - --addrs=kv1:7000,kv2:7000,kv3:7000
       - --metadata-urls=http://metadata:8080,http://metadata2:8080,http://metadata3:8080
       - --attempt-timeout=${KV_ATTEMPT_TIMEOUT:-5s}
+      - --node-http-urls=http://kv1:8080,http://kv2:8080,http://kv3:8080
     ports: ["127.0.0.1:8090:8080"]
     networks: [kvnet]
     restart: "no"

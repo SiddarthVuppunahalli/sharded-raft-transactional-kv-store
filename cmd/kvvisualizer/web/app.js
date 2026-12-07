@@ -85,7 +85,7 @@ function paintInspector() {
 async function refresh() {
   if(refreshing) return; refreshing=true; $('refresh').disabled=true;
   try {
-    const statePromise=api('/api/state').then(data=>{paintSnapshot(data);if(data.initialized && !data.invariantOK) message('Snapshot total differs from 200. Inspect the balances before continuing.','error'); else if(!busy && (!history.length || $('message').classList.contains('error'))) message(data.initialized?'Connected. Both balances were read in one snapshot.':'Connected. Initialize the two demo accounts to begin.');}).catch(error=>{snapshot=null;updateButtons();$('snapshot-time').textContent='Snapshot unavailable · displayed balances are stale';message(error.message,'error');});
+    const statePromise=api('/api/state').then(data=>{paintSnapshot(data);if(data.initialized && !data.invariantOK) message('Snapshot total differs from 200. Inspect the balances before continuing.','error'); else if(!busy && (!history.length || $('message').textContent==='Connecting to the cluster...' || $('message').classList.contains('error'))) message(data.initialized?'Connected. Both balances were read in one snapshot.':'Connected. Initialize the two demo accounts to begin.');}).catch(error=>{snapshot=null;updateButtons();$('snapshot-time').textContent='Snapshot unavailable · displayed balances are stale';message(error.message,'error');});
     const clusterPromise=api('/api/cluster').then(paintCluster).catch(()=>{$('cluster-time').textContent='Cluster refresh failed · previous node observations are stale';if(typeof presentationClusterUnavailable==='function') presentationClusterUnavailable();});
     const pending=history.filter(a=>a.status!=='REJECTED' && (!a.record || a.observationError || ['UNKNOWN','PENDING','SUBMITTED'].includes(a.status) || (a.record.acknowledged?.length||0)!==(a.record.participants?.length||0)));
     await Promise.all([statePromise,clusterPromise,...pending.map(async action=>{
@@ -97,6 +97,7 @@ async function refresh() {
 async function submit(endpoint,body,label,existing) {
   const action=existing || {id:body.id,body,endpoint,label,status:'SUBMITTED'};
   if(!existing) history.unshift(action); history=history.slice(0,12); selected=action.id; save();paintHistory();
+  if(typeof startRequestTrace==='function') startRequestTrace(action.id);
   try {
     action.response=await api(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     action.status=action.response.status; action.error=action.response.abortReason || '';
