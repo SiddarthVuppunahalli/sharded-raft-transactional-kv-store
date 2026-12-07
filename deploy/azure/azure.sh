@@ -19,6 +19,9 @@
 #   RG=kvstore-rg  LOCATION=centralus  VM_SIZE=Standard_B2ps_v2 (ARM64)  IMAGE=<Ubuntu 22.04 arm64>
 #   SUBSCRIPTION=<name or id; default: the CLI's current subscription>
 #   SSH_CIDR=<your public IP>/32  UI_CIDR=*  AUTO_SPLIT_KEYS=0
+#   DEPLOY_REF=<git ref to deploy, e.g. origin/main; default: HEAD>. Another ref
+#     runs as a separate Docker project with its own data, with this
+#     checkout's deploy files; deploying HEAD again switches back.
 #   DNS_LABEL=<label for <label>.<location>.cloudapp.azure.com; default: random>
 #
 # The Azure CLI runs from its official Docker image when `az` is not installed.
@@ -43,6 +46,10 @@ AUTO_SPLIT_KEYS="${AUTO_SPLIT_KEYS:-0}"
 KEY="${KEY:-$HOME/.ssh/kvstore_azure}"
 USER_NAME=azureuser
 NODES=(1 2 3)
+REF="${DEPLOY_REF:-HEAD}"
+# HEAD keeps the original project (and its data volumes); any other ref
+# gets its own project so the two never share data.
+if [ "$REF" = HEAD ]; then PROJECT=kvstore OTHER=kvstore-alt; else PROJECT=kvstore-alt OTHER=kvstore; fi
 private_ip() { echo "10.10.0.1$1"; }
 
 log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
@@ -182,23 +189,30 @@ deploy_one() {
   local n=$1
   until on "$n" true 2>/dev/null; do sleep 5; done
   on "$n" 'cloud-init status --wait >/dev/null 2>&1 || true; until docker info >/dev/null 2>&1 || sudo docker info >/dev/null 2>&1; do sleep 3; done'
-  git -C "$ROOT" archive --format=tar HEAD | on "$n" 'rm -rf ~/kvstore && mkdir -p ~/kvstore && tar -x -C ~/kvstore'
+  git -C "$ROOT" archive --format=tar "$REF" | on "$n" 'rm -rf ~/kvstore && mkdir -p ~/kvstore && tar -x -C ~/kvstore'
+  if [ "$REF" != HEAD ]; then
+    # Older refs may lack the Azure deploy files; use this checkout's.
+    git -C "$ROOT" archive --format=tar HEAD deploy/azure 2-SharingAndMetadata/Dockerfile | on "$n" 'tar -x -C ~/kvstore'
+  fi
   env_file "$n" | on "$n" 'cat > ~/kvstore/deploy/azure/.env'
-  local profile="" recreate=""
+  local profile="" recreate="" compose
+  [ "$n" = 1 ] && profile="--profile ui"
+  compose="sudo docker compose -p $PROJECT $profile --env-file .env -f node-compose.yml"
   # The UI and proxy bind-mount files from ~/kvstore, which was just replaced;
   # recreate them so they see the new files, not the deleted directory.
-  [ "$n" = 1 ] && profile="--profile ui" && recreate="&& sudo docker compose $profile --env-file .env -f node-compose.yml up -d --force-recreate ui proxy"
-  on "$n" "cd ~/kvstore/deploy/azure && sudo docker compose $profile --env-file .env -f node-compose.yml up -d --build $recreate" >"$HERE/.deploy-$n.log" 2>&1 \
+  [ "$n" = 1 ] && recreate="&& $compose up -d --force-recreate ui proxy"
+  on "$n" "cd ~/kvstore/deploy/azure && (sudo docker compose -p $OTHER down --remove-orphans >/dev/null 2>&1 || true) && $compose up -d --build $recreate" >"$HERE/.deploy-$n.log" 2>&1 \
     || { tail -20 "$HERE/.deploy-$n.log"; die "deploy on kv$n failed (log: $HERE/.deploy-$n.log)"; }
   echo "kv$n deployed"
 }
 
 cmd_deploy() {
-  [ -z "$(git -C "$ROOT" status --porcelain -- . ':!deploy/azure/.state' ':!deploy/azure/.known_hosts')" ] \
+  [ "$REF" != HEAD ] || [ -z "$(git -C "$ROOT" status --porcelain -- . ':!deploy/azure/.state' ':!deploy/azure/.known_hosts')" ] \
     || echo "note: uncommitted changes are not deployed; deploying commit $(git -C "$ROOT" rev-parse --short HEAD)"
   ensure_admin
   ensure_web
   log "public entry point: https://$(site_address)"
+  log "deploying $REF ($(git -C "$ROOT" rev-parse --short "$REF")) as project $PROJECT"
   log "building and starting on all VMs (first build takes a few minutes)"
   local pids=()
   for n in "${NODES[@]}"; do deploy_one "$n" & pids+=($!); done
@@ -296,5 +310,5 @@ cmd_down() {
 case "${1:-}" in
   login | up | deploy | register | status | url | admin | allow_ssh | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
     c=$1; shift; "cmd_$c" "$@" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
