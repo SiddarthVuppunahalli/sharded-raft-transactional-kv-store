@@ -2,8 +2,8 @@
 
 A scene-based local demo for the distributed KV project. Plain HTML/CSS/JavaScript is
 embedded in `cmd/kvvisualizer`; a Go HTTP adapter calls existing gRPC and metadata
-APIs. No frontend build, npm install, database or core protocol changes are
-required. Snapshot handles are a bounded in-memory convenience, not stored data.
+APIs. No frontend build or npm install is required. Request animation adds
+bounded in-memory observations to the coordinator and participant paths. Snapshot handles are a bounded in-memory convenience, not stored data.
 
 | View | Data and interaction |
 |---|---|
@@ -12,6 +12,7 @@ required. Snapshot handles are a bounded in-memory convenience, not stored data.
 | Lose a leader | External terminal fault recipes next to live node roles; optional restart/balance verification |
 | Read the past | Hold a timestamp, make a transfer, and reread both historical and current values from the database |
 | Shared topology | Client, configured metadata endpoints and KV range replicas; consistent range colors and self-reported leader roles |
+| Request playback | Real correlated 2PC events, moving indicators, pause/step/replay and source availability; see [request animation](request-animation.md) |
 | Observed events | Latest eight browser observations: reachability/leader changes, balances, requests, decisions and acknowledgments |
 | Reference & results | Architecture explanation and browser-local import of recorded benchmark JSON |
 | Expandable diagnostics | Terms, committed/applied indexes, endpoint URLs, raw metadata and transaction records |
@@ -20,7 +21,7 @@ The topology stays beside the active experiment on desktop, and stacks above it
 on smaller screens. Links describe logical placement/coordination, not captured
 network messages. Metadata boxes represent configured endpoints and their lookup
 checks; they do not assert metadata Raft leader roles or infer unconfigured peers.
-Event timestamps are observation times. Five-second polling can miss brief
+The browser observation strip uses observation times. Five-second polling can miss brief
 intermediate states; the timeline is not a complete protocol trace. Events are
 browser-local and are cleared on reload; restored request history is not replayed
 as new protocol events. A reported commit is shown separately from acknowledgment
@@ -28,14 +29,17 @@ completion, and unknown outcomes remain unknown until resolved.
 
 The external [maintenance workflow](maintenance-migration.md) creates a new deployment
 with split boundaries and different physical placements. This UI can observe that
-deployment after reconnecting. Online physical splits/moves and Raft/2PC packet tracing
-are not implemented by this UI. Unavailable capabilities, explanatory diagrams, live observations and
+deployment after reconnecting. Online physical splits/moves and individual Raft
+packet capture are not implemented. The separate request playback uses instrumented
+2PC events; its arrows represent logical operations, not packet capture. Unavailable capabilities, explanatory diagrams, live observations and
 recorded measurements are labeled separately.
 
 ## Start alongside the existing cluster
 
 Use the registered transaction cluster from `transaction-deployment.md`. Start
-only the visualizer service, without recreating the six database containers:
+only the visualizer service if KV images already contain the tracing changes.
+For first-time animation activation, use the [KV and UI rebuild steps](request-animation.md).
+Otherwise, without recreating the six database containers:
 
 ```powershell
 docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml -f deploy/docker-compose.visualizer.yml up -d --no-deps --build visualizer
@@ -65,6 +69,7 @@ go run ./cmd/kvvisualizer
 
 Defaults: `127.0.0.1:8090`, gRPC peers `localhost:7001,localhost:7002,localhost:7003`,
 metadata `http://localhost:18080`. Flags: `--listen`, `--addrs`, `--metadata-urls`,
+`--node-http-urls` (KV management endpoints for tracing),
 `--attempt-timeout` (default `5s`, shared by public gRPC calls and snapshot reads).
 Compose passes `${KV_ATTEMPT_TIMEOUT:-5s}` to the visualizer. API requests retain
 a 22-second overall budget; browser requests wait up to 25 seconds. Short cluster
@@ -74,30 +79,28 @@ replicas of the same cluster. In direct mode, losing the only published metadata
 endpoint prevents journal/topology inspection even if gRPC operations still work;
 use the container mode to demonstrate metadata endpoint failover.
 
-## Suggested whole-project demo
+## Presentation and exploration
 
-Click **Start walkthrough** to navigate four scenes. The walkthrough does not
-initialize data, submit transfers or inject faults automatically.
+The default entry point is a four-presenter walkthrough: **Make a transfer**,
+**Follow the request**, **Survive a failure**, **Verify the outcome**. The shared
+topology stays mounted. Next/Previous and numbered step buttons preserve the
+selected request, trace playback and held snapshot without performing operations.
+The evidence strip reports actual balances, selected decision/acknowledgments,
+held timestamp and KV endpoint reachability; it does not certify a fault or recovery.
 
-1. **Locate a key:** trace `b-viz-alice`, then `x-viz-bob`. Show different half-open
-   ranges, replica sets and metadata leader hints. Explain that physical range
-   splitting/movement uses the separate maintenance workflow and a new epoch.
-2. **Move money:** click **Initialize / reset to 100 each**, then transfer 10.
-   Show 90/110, total 200, COMMITTED and acknowledgments from both ranges. Click
-   **Try a stale-write conflict**, then **Show stale-write conflict**: the first guarded transfer commits, and a second
-   request using the same original comparisons aborts. With no other writer, this
-   leaves 80/120. This is a controlled stale-write demo, not simultaneous scheduling.
-3. **Lose a leader:** choose a target container and fault recipe. Run the
-   commands externally, observe the topology and event strip, and try a transfer
-   through survivors. Restore/heal the cluster. For optional persistence, expand
-   the restart check, capture a baseline with no writers, run
-   `docker restart kv1 kv2 kv3`, then verify without resetting/transferring.
-   A matching baseline checks balances; the adapter cannot verify the external
-   restart itself or establish survival of host loss.
-4. **Read the past:** capture a snapshot. Go to Move money, commit another transfer, then
-   return and click **Re-read old + latest**. The old values should remain fixed
-   while the latest read sees the new balances. Both sides are read again from the
-   database using real timestamps; the old column is not a cached capture replay.
+See the complete [four-person script and rehearsal checklist](live-demo-script.md).
+
+1. Transfer 10 from initialized 100/100 balances. Show 90/110 and the durable outcome.
+2. Replay the same request and look up both keys to explain placement and 2PC.
+3. Capture a before-snapshot, stop one rehearsed VM externally, then manually
+   transfer 5 through survivors. Restore the VM externally. Local Docker recipes
+   are expandable and explicitly distinguished from Azure machine controls.
+4. Re-read the held timestamp and current values. With no other writers, expect
+   historical 90/110 versus current 85/115, total 200. Inspect the latest decision.
+
+**Explore features** reveals the original tabs for conflicts, routing, restart
+checks, maintenance boundaries and recorded evaluation. Technical diagnostics are expandable; speaker cues remain in the separate script. Returning to the presentation does not reset data.
+Keep the public UI on a surviving host and rehearse against the actual cloud layout.
 
 Optional supporting evidence: open **Reference & results** for architecture notes
 and recorded evaluation. Import actual benchmark JSON and compare equivalent
@@ -121,8 +124,9 @@ demo. This is a presentation tool rather than a long-running monitoring system.
 
 ## Interpreting the display
 
-- A fast transaction can appear immediately COMMITTED. The UI does not invent
-  prepare votes, message animations or events that were not observed.
+- A fast transaction can appear immediately COMMITTED while its independently
+  slowed request playback still shows prepares. The animation uses observed
+  events and does not invent missing votes or packet traffic.
 - COMMITTED means the journal decision exists; acknowledgments separately show
   durable participant completion. ABORTED is displayed only after an explicit
   transaction response or journal observation.
@@ -172,7 +176,8 @@ go vet ./cmd/kvvisualizer
 node --check cmd/kvvisualizer/web/app.js
 node --check cmd/kvvisualizer/web/project.js
 node --check cmd/kvvisualizer/web/presentation.js
-node --test cmd/kvvisualizer/benchmark_test.cjs cmd/kvvisualizer/frontend_test.cjs
+node --check cmd/kvvisualizer/web/trace.js
+node --test cmd/kvvisualizer/benchmark_test.cjs cmd/kvvisualizer/frontend_test.cjs cmd/kvvisualizer/trace_test.cjs
 ```
 
 Adapter tests cover one-snapshot account reads, missing keys versus outages,
@@ -191,3 +196,7 @@ scene's controls were inspected without injecting another fault. Seven JavaScrip
 tests and selected Go adapter/MVCC/embedded-asset tests passed. Cloud layout,
 metadata endpoint failover and fault-scene rendering still require rehearsal on
 the deployed topology.
+
+The subsequent [request animation rehearsal](request-animation.md) checked real
+cross-node commit and abort playback on an isolated three-KV cluster. This adds
+protocol observations beyond the five-second browser observation strip.
