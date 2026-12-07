@@ -9,6 +9,14 @@ import threading
 from pathlib import Path
 
 
+# Records use canonical sorted participant/acknowledgment arrays. Keep completed
+# history durable while indexing only the work recovery still needs to deliver.
+OUTSTANDING_PREDICATE = (
+    "json_extract(record, '$.status') = 'PENDING' OR "
+    "json_extract(record, '$.acknowledged') != json_extract(record, '$.participants')"
+)
+
+
 class MetadataError(ValueError):
     """A metadata command is invalid or uses a stale version."""
 
@@ -58,6 +66,11 @@ class MetadataStore:
             );
             """
         )
+        self.db.execute(
+            "CREATE INDEX IF NOT EXISTS transactions_outstanding ON transactions(txn_id) WHERE "
+            + OUTSTANDING_PREDICATE
+        )
+        self.db.commit()
 
     def close(self) -> None:
         with self.lock:
@@ -211,8 +224,9 @@ class MetadataStore:
 
     def outstanding_transactions(self) -> list[dict]:
         with self.lock:
-            records = [json.loads(row[0]) for row in self.db.execute("SELECT record FROM transactions ORDER BY txn_id")]
-            return [r for r in records if r["status"] == "PENDING" or r["acknowledged"] != r["participants"]]
+            return [json.loads(row[0]) for row in self.db.execute(
+                "SELECT record FROM transactions WHERE " + OUTSTANDING_PREDICATE + " ORDER BY txn_id"
+            )]
 
     def topology_pins(self) -> dict:
         with self.lock:

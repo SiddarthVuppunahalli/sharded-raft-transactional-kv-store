@@ -332,10 +332,10 @@ class RaftNode:
             term = self.term
         acknowledgments = self.replicate_round()
         with self.lock:
-            current_term_committed = any(
-                self.store.log_term(index) == term
-                for index in range(self.commit_index, 0, -1)
-            )
+            # Raft log terms are nondecreasing. If any committed entry is from
+            # this term, the committed tip is too. Inspecting just the tip also
+            # bounds work while a newly elected leader's no-op is uncommitted.
+            current_term_committed = self.commit_index > 0 and self.store.log_term(self.commit_index) == term
             if self.role != "leader" or self.term != term:
                 raise RuntimeError("Raft leadership changed during read")
             if acknowledgments < self.majority or not current_term_committed:
