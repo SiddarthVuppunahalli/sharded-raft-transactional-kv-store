@@ -87,6 +87,8 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
                     self.metadata_request()
                 elif self.path.startswith("/api/kv"):
                     self.kv_request()
+                elif self.path.startswith("/api/admin/"):
+                    self.admin_request()
                 else:
                     self.send_json(404, {"error": "endpoint not found"})
             except APIError as exc:
@@ -313,6 +315,59 @@ def make_api_handler(node: RaftNode, store: MetadataStore, http_peers: dict[int,
                     self.send_bytes(200, result_value, "text/plain; charset=utf-8")
                 return
             self.send_json(503, {"error": "range routing retries exhausted"})
+
+        def admin_request(self):
+            """Range administration, forwarded to the range nodes:
+            POST /api/admin/split {"key": "g"} splits the range owning key at key;
+            POST /api/admin/rebalance {} spreads range leadership across nodes."""
+            path = self.path.partition("?")[0]
+            if self.command != "POST":
+                self.method_not_allowed("POST")
+                return
+            body = self.read_json()
+            if not isinstance(body, dict):
+                raise ValueError("request body must be a JSON object")
+            if path == "/api/admin/split":
+                key = body.get("key")
+                if not isinstance(key, str) or not key:
+                    raise ValueError("key must be a nonempty string")
+                node.read_barrier()
+                descriptor = find_range(store.snapshot()["ranges"], key)
+                if descriptor is None:
+                    self.send_json(404, {"error": "no range contains the key"})
+                    return
+                order = [descriptor["leaderId"]] + [r for r in descriptor["replicaIds"] if r != descriptor["leaderId"]]
+                payload = {"rangeId": descriptor["id"], "splitKey": key}
+                self.forward_admin([range_nodes[r] for r in order if r in range_nodes], "/_range/split", payload)
+            elif path == "/api/admin/rebalance":
+                self.forward_admin(list(range_nodes.values()), "/_range/rebalance", {})
+            else:
+                self.send_json(404, {"error": "endpoint not found"})
+
+        def forward_admin(self, addresses: list[str], path: str, payload: dict):
+            if not addresses:
+                raise APIError(503, "no range node endpoints are configured")
+            last = "no range node answered"
+            for address in addresses:
+                request = urllib.request.Request(
+                    f"http://{address}{path}", data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST")
+                try:
+                    try:
+                        response = urllib.request.urlopen(request, timeout=20)
+                    except urllib.error.HTTPError as exc:
+                        response = exc
+                    with response:
+                        status, result = response.code, json.loads(response.read() or b"{}")
+                except (OSError, ValueError) as exc:
+                    last = f"{address}: {exc}"
+                    continue
+                if status == 503:
+                    last = f"{address}: {result.get('detail') or result.get('error')}"
+                    continue
+                self.send_json(status, result if isinstance(result, dict) else {"result": result})
+                return
+            raise APIError(503, last)
 
         def read_body(self):
             if self.headers.get("Transfer-Encoding"):

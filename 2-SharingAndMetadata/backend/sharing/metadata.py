@@ -188,10 +188,20 @@ class MetadataStore:
                             # after all acks: old snapshots/retries still need it.
                             old = {r["id"]: range_binding(r) for r in ranges}
                             new = {r["id"]: range_binding(r) for r in updated}
-                            protected = {rid for row in self.db.execute("SELECT record FROM transactions")
-                                         for rid in json.loads(row[0])["participants"]}
-                            if any(old.get(rid) != new.get(rid) for rid in protected):
-                                raise MetadataError("transaction topology conflict: retained history pins range boundaries and replicas")
+                            records = [json.loads(row[0]) for row in self.db.execute("SELECT record FROM transactions")]
+                            protected = {rid for record in records for rid in record["participants"]}
+                            # Online splits are the one allowed change: once no
+                            # transaction on the range is still open, the range
+                            # keeps its lower half under the same ID and the
+                            # upper half moves to new ranges on the same replicas.
+                            open_ranges = {rid for record in records
+                                           if record["status"] == "PENDING" or record["acknowledged"] != record["participants"]
+                                           for rid in record["participants"]}
+                            for rid in protected:
+                                if old.get(rid) == new.get(rid):
+                                    continue
+                                if rid in open_ranges or not is_split(old, new, rid):
+                                    raise MetadataError("transaction topology conflict: retained history pins range boundaries and replicas")
                             ranges = updated
                             version += 1
                     except MetadataError as exc:
@@ -455,6 +465,23 @@ def apply_command(ranges: list[dict], version: int, command: dict) -> list[dict]
         updated[index] = public_range(checked)
         return updated
     raise MetadataError(f"range {range_id} does not exist")
+
+
+def is_split(old: dict[int, dict], new: dict[int, dict], rid: int) -> bool:
+    """Whether range rid kept its start and replicas and gave its upper keys
+    only to brand-new ranges with the same replicas (bindings keyed by ID)."""
+    before, after = old.get(rid), new.get(rid)
+    if after is None or after["startKey"] != before["startKey"] or after["replicaIds"] != before["replicaIds"]:
+        return False
+    cut, old_end = boundary(after["endKey"]), boundary(before["endKey"])
+    if not cut or (old_end and cut >= old_end):
+        return False
+    for other in new.values():
+        start = boundary(other["startKey"])
+        if start >= cut and (not old_end or start < old_end):
+            if other["id"] in old or other["replicaIds"] != before["replicaIds"]:
+                return False
+    return True
 
 
 def find_range(ranges: list[dict], key: str) -> dict | None:

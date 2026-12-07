@@ -12,7 +12,10 @@
           <p class="eyebrow">Sharing & Metadata</p>
           <p class="subtitle">Inspect the key ranges, replicas, and known leaders.</p>
         </div>
-        <button id="refresh-button" type="button">Refresh</button>
+        <div>
+          <label><input id="auto-refresh" type="checkbox" checked /> Auto-refresh</label>
+          <button id="refresh-button" type="button">Refresh</button>
+        </div>
       </header>
 
       <p id="status" class="status" role="status">Loading metadata...</p>
@@ -26,6 +29,32 @@
           </div>
         </form>
         <pre id="lookup-result" class="result" hidden></pre>
+      </section>
+
+      <section class="panel" aria-labelledby="kv-heading">
+        <h2 id="kv-heading">Read and write data</h2>
+        <form id="kv-form">
+          <div class="lookup-row">
+            <input id="kv-key" placeholder="key, e.g. apple" aria-label="Key" required />
+            <input id="kv-value" placeholder="value (for Put)" aria-label="Value" />
+            <button type="submit" data-op="get">Get</button>
+            <button type="submit" data-op="put">Put</button>
+          </div>
+        </form>
+        <pre id="kv-result" class="result" hidden></pre>
+      </section>
+
+      <section class="panel" aria-labelledby="admin-heading">
+        <h2 id="admin-heading">Scale out</h2>
+        <form id="split-form">
+          <label for="split-key">Split the range that owns this key, at this key</label>
+          <div class="lookup-row">
+            <input id="split-key" placeholder="split key, e.g. g" required />
+            <button type="submit">Split range</button>
+            <button id="rebalance-button" type="button">Rebalance leaders</button>
+          </div>
+        </form>
+        <pre id="admin-result" class="result" hidden></pre>
       </section>
 
       <section class="panel" aria-labelledby="ranges-heading">
