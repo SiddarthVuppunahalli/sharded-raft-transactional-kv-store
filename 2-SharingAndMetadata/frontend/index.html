@@ -2,84 +2,120 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Sharing & Metadata</title>
-    <link rel="stylesheet" href="styles.css?v=plain" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ShardKV · Sharded Raft Key-Value Store</title>
+    <link rel="stylesheet" href="styles.css?v=dashboard" />
   </head>
   <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="logo" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div>
+            <h1>ShardKV</h1>
+            <p class="tagline">Sharded, strongly consistent key-value store · Multi-Raft · MVCC · 2PC</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span id="health" class="health" data-state="loading"><span class="dot"></span><span id="health-text">Connecting…</span></span>
+          <label class="toggle"><input id="auto-refresh" type="checkbox" checked /><span>Live</span></label>
+          <button id="refresh-button" type="button" class="ghost">Refresh</button>
+        </div>
+      </div>
+    </header>
+
     <main class="page">
-      <header class="page-header">
-        <div>
-          <p class="eyebrow">Sharing & Metadata</p>
-          <p class="subtitle">Inspect the key ranges, replicas, and known leaders.</p>
-        </div>
-        <div>
-          <label><input id="auto-refresh" type="checkbox" checked /> Auto-refresh</label>
-          <button id="refresh-button" type="button">Refresh</button>
-        </div>
-      </header>
+      <p id="status" class="status" role="status">Loading metadata…</p>
 
-      <p id="status" class="status" role="status">Loading metadata...</p>
-
-      <section>
-        <form id="lookup-form">
-          <label for="key-input">Key</label>
-          <div class="lookup-row">
-            <input id="key-input" name="key"/>
-            <button type="submit">Find range</button>
-          </div>
-        </form>
-        <pre id="lookup-result" class="result" hidden></pre>
+      <section class="stats" aria-label="Cluster summary">
+        <div class="stat"><span class="stat-label">Ranges</span><span id="stat-ranges" class="stat-value">–</span><span class="stat-note">independent Raft groups</span></div>
+        <div class="stat"><span class="stat-label">Nodes</span><span id="stat-nodes" class="stat-value">–</span><span class="stat-note">replicas per range</span></div>
+        <div class="stat"><span class="stat-label">Leaders</span><span id="stat-leaders" class="stat-value">–</span><span class="stat-note">ranges with an elected leader</span></div>
+        <div class="stat"><span class="stat-label">Routing map</span><span id="version" class="stat-value">–</span><span class="stat-note">metadata version</span></div>
       </section>
 
-      <section class="panel" aria-labelledby="kv-heading">
-        <h2 id="kv-heading">Read and write data</h2>
-        <form id="kv-form">
-          <div class="lookup-row">
-            <input id="kv-key" placeholder="key, e.g. apple" aria-label="Key" required />
-            <input id="kv-value" placeholder="value (for Put)" aria-label="Value" />
-            <button type="submit" data-op="get">Get</button>
-            <button type="submit" data-op="put">Put</button>
+      <section class="card" aria-labelledby="map-heading">
+        <div class="card-head">
+          <div>
+            <h2 id="map-heading">Key space</h2>
+            <p class="hint">The key space is split into ranges. Each range is replicated on every node by its own Raft group; the crown marks its leader.</p>
           </div>
-        </form>
-        <pre id="kv-result" class="result" hidden></pre>
+        </div>
+        <div id="keyspace" class="keyspace" aria-label="Key ranges"></div>
+        <div id="nodes" class="nodes" aria-label="Nodes"></div>
       </section>
 
-      <section class="panel" aria-labelledby="admin-heading">
-        <h2 id="admin-heading">Scale out</h2>
-        <form id="split-form">
-          <label for="split-key">Split the range that owns this key, at this key</label>
-          <div class="lookup-row">
-            <input id="split-key" placeholder="split key, e.g. g" required />
+      <div class="grid">
+        <section class="card" aria-labelledby="kv-heading">
+          <h2 id="kv-heading">Read and write data</h2>
+          <p class="hint">Writes are committed by a Raft majority of the key's range before they are acknowledged.</p>
+          <form id="kv-form" class="form">
+            <div class="field-row">
+              <input id="kv-key" placeholder="Key, e.g. apple" aria-label="Key" autocomplete="off" required />
+              <input id="kv-value" placeholder="Value (for Put)" aria-label="Value" autocomplete="off" />
+            </div>
+            <div class="button-row">
+              <button type="submit" data-op="get" class="secondary">Get</button>
+              <button type="submit" data-op="put">Put</button>
+            </div>
+          </form>
+          <div id="kv-result" class="result" hidden></div>
+        </section>
+
+        <section class="card" aria-labelledby="lookup-heading">
+          <h2 id="lookup-heading">Route a key</h2>
+          <p class="hint">Ask the metadata service which range owns a key and which node leads it.</p>
+          <form id="lookup-form" class="form">
+            <div class="field-row">
+              <input id="key-input" name="key" placeholder="Key, e.g. zebra" aria-label="Key to route" autocomplete="off" />
+              <button type="submit">Find range</button>
+            </div>
+          </form>
+          <div id="lookup-result" class="result" hidden></div>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="admin-heading">
+        <div class="card-head">
+          <div>
+            <h2 id="admin-heading">Scale out</h2>
+            <p class="hint">Split a range online at a key — the split goes through the range's Raft log, so every replica splits at the same point — then spread leaders evenly across nodes.</p>
+          </div>
+          <span class="badge-lock" title="Requires the admin login">🔒 Admin</span>
+        </div>
+        <form id="split-form" class="form">
+          <div class="field-row">
+            <input id="split-key" placeholder="Split key, e.g. g" aria-label="Split key" autocomplete="off" required />
             <button type="submit">Split range</button>
-            <button id="rebalance-button" type="button">Rebalance leaders</button>
+            <button id="rebalance-button" type="button" class="secondary">Rebalance leaders</button>
           </div>
         </form>
-        <pre id="admin-result" class="result" hidden></pre>
+        <div id="admin-result" class="result" hidden></div>
       </section>
 
-      <section class="panel" aria-labelledby="ranges-heading">
-        <div class="section-heading">
-          <h2 id="ranges-heading">Known ranges</h2>
-          <span id="version" class="version"></span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Range</th>
-                <th>Start key</th>
-                <th>End key</th>
-                <th>Replicas</th>
-                <th>Leader</th>
-              </tr>
-            </thead>
-            <tbody id="ranges-body">
-              <tr><td colspan="5" class="empty">Waiting for metadata…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <div class="grid">
+        <section class="card" aria-labelledby="ranges-heading">
+          <h2 id="ranges-heading">Range table</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Range</th><th>Start key</th><th>End key</th><th>Replicas</th><th>Leader</th></tr>
+              </thead>
+              <tbody id="ranges-body">
+                <tr><td colspan="5" class="empty">Waiting for metadata…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="log-heading">
+          <h2 id="log-heading">Activity</h2>
+          <ol id="activity" class="activity"><li class="empty">Operations you run appear here with their latency.</li></ol>
+        </section>
+      </div>
+
+      <footer class="footer">Sharded Raft Transactional KV Store · 3 replicas · deployed on Microsoft Azure</footer>
     </main>
-    <script src="app.js" defer></script>
+    <script src="app.js?v=dashboard" defer></script>
   </body>
 </html>

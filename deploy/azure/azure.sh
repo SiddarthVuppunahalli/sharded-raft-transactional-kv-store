@@ -7,6 +7,7 @@
 #   deploy/azure/azure.sh deploy       ship the committed code (HEAD) to the VMs and restart
 #   deploy/azure/azure.sh status       containers, ranges and leaders
 #   deploy/azure/azure.sh url          the web UI address (HTTPS)
+#   deploy/azure/azure.sh allow_ssh    allow SSH from your current IP (after switching networks)
 #   deploy/azure/azure.sh admin        the login for the UI's admin controls (split / rebalance)
 #   deploy/azure/azure.sh bench [kv|bank|linear] [seconds]
 #   deploy/azure/azure.sh crash N | restart N | isolate N | delay N 100ms | heal [N]
@@ -130,6 +131,15 @@ ensure_web() {
     || az network nsg rule create -g "$RG" --nsg-name kv-nsg -n https --priority 120 \
       --source-address-prefixes "$UI_CIDR" --destination-port-ranges 443 --access Allow --protocol Tcp -o none
   az network public-ip update -g "$RG" -n kv1PublicIP --dns-name "$(cat "$SITE")" -o none
+  cmd_allow_ssh
+}
+
+# SSH stays limited to one address; move it to this machine's current public
+# IP (e.g. after switching networks). SSH_CIDR overrides the detected address.
+cmd_allow_ssh() {
+  local cidr="${SSH_CIDR:-$(curl -fsS https://api.ipify.org)/32}"
+  az network nsg rule update -g "$RG" --nsg-name kv-nsg -n ssh --source-address-prefixes "$cidr" -o none
+  log "SSH allowed from $cidr only"
 }
 
 site_address() { echo "$(cat "$SITE").$LOCATION.cloudapp.azure.com"; }
@@ -281,7 +291,7 @@ cmd_down() {
 }
 
 case "${1:-}" in
-  login | up | deploy | register | status | url | admin | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
+  login | up | deploy | register | status | url | admin | allow_ssh | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
     c=$1; shift; "cmd_$c" "$@" ;;
-  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
