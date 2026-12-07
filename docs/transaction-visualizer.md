@@ -53,7 +53,11 @@ go run ./cmd/kvvisualizer
 ```
 
 Defaults: `127.0.0.1:8090`, gRPC peers `localhost:7001,localhost:7002,localhost:7003`,
-metadata `http://localhost:18080`. Flags: `--listen`, `--addrs`, `--metadata-urls`.
+metadata `http://localhost:18080`. Flags: `--listen`, `--addrs`, `--metadata-urls`,
+`--attempt-timeout` (default `5s`, shared by public gRPC calls and snapshot reads).
+Compose passes `${KV_ATTEMPT_TIMEOUT:-5s}` to the visualizer. API requests retain
+a 22-second overall budget; browser requests wait up to 25 seconds. Short cluster
+status probes remain separate so dashboard polling does not wait behind writes.
 Node addresses must be ordered by node ID. The metadata URL list must refer to
 replicas of the same cluster. In direct mode, losing the only published metadata
 endpoint prevents journal/topology inspection even if gRPC operations still work;

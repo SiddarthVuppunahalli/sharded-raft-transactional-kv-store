@@ -46,7 +46,7 @@ type options struct {
 
 func main() {
 	var o options
-	attemptTimeout := flag.Duration("attempt-timeout", time.Second, "timeout for each gRPC attempt; bounded by op-timeout")
+	attemptTimeout := flag.Duration("attempt-timeout", client.DefaultAttemptTimeout, "timeout for each gRPC attempt; bounded by op-timeout")
 	addrs := flag.String("addrs", envOr("KV_ADDRS", "localhost:7001,localhost:7002,localhost:7003"), "node addresses ordered by node id")
 	flag.StringVar(&o.httpURL, "http-url", envOr("KV_HTTP_URL", ""), "send requests through the metadata router's HTTP API at this base URL (e.g. http://metadata:8080) instead of gRPC nodes")
 	flag.StringVar(&o.workload, "workload", "kv", "kv | linear | bank")
@@ -55,7 +55,7 @@ func main() {
 	flag.Float64Var(&o.readRatio, "read-ratio", 0.5, "fraction of operations that are reads")
 	flag.IntVar(&o.keys, "keys", 1000, "number of distinct keys")
 	flag.IntVar(&o.valueSize, "value-size", 64, "value size in bytes (kv workload)")
-	flag.DurationVar(&o.opTimeout, "op-timeout", 3*time.Second, "per-operation timeout including client retries")
+	flag.DurationVar(&o.opTimeout, "op-timeout", client.DefaultOperationTimeout, "per-operation timeout including client retries")
 	flag.IntVar(&o.accounts, "accounts", 10, "bank workload: number of accounts")
 	flag.StringVar(&o.label, "label", "", "scenario label for reports")
 	flag.StringVar(&o.out, "out", "", "write JSON result to this file")

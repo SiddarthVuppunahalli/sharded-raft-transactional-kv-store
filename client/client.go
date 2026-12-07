@@ -37,13 +37,20 @@ type Client struct {
 	AttemptTimeout time.Duration
 }
 
+// Defaults allow multi-step transactional writes to finish before retrying.
+// The caller's context always bounds the complete operation, including retries.
+const (
+	DefaultAttemptTimeout   = 5 * time.Second
+	DefaultOperationTimeout = 10 * time.Second
+)
+
 // New creates a client. addrs are the node addresses reachable from the
 // client, ordered by node id (addrs[0] is node 1, ...).
 func New(addrs []string) (*Client, error) {
 	if len(addrs) == 0 {
 		return nil, errors.New("at least one address is required")
 	}
-	c := &Client{addrs: addrs, conns: map[string]*grpc.ClientConn{}, peers: map[uint64]string{}, idByAddr: map[string]uint64{}, AttemptTimeout: time.Second}
+	c := &Client{addrs: addrs, conns: map[string]*grpc.ClientConn{}, peers: map[uint64]string{}, idByAddr: map[string]uint64{}, AttemptTimeout: DefaultAttemptTimeout}
 	for i, a := range addrs {
 		c.peers[uint64(i+1)] = a
 		c.idByAddr[a] = uint64(i + 1)

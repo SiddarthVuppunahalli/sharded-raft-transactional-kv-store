@@ -22,7 +22,11 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:8090", "HTTP listen address")
 	addresses := flag.String("addrs", "localhost:7001,localhost:7002,localhost:7003", "gRPC peers ordered by node ID")
 	metadata := flag.String("metadata-urls", "http://localhost:18080", "comma-separated replicas of the same metadata cluster")
+	attemptTimeout := flag.Duration("attempt-timeout", client.DefaultAttemptTimeout, "timeout for each gRPC operation attempt")
 	flag.Parse()
+	if *attemptTimeout <= 0 {
+		log.Fatal("attempt-timeout must be positive")
+	}
 	addrs := strings.Split(*addresses, ",")
 	for i := range addrs {
 		addrs[i] = strings.TrimSpace(addrs[i])
@@ -35,7 +39,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer kv.Close()
-	kv.AttemptTimeout = 2 * time.Second
+	kv.AttemptTimeout = *attemptTimeout
 	urls := strings.Split(*metadata, ",")
 	for i := range urls {
 		urls[i] = strings.TrimSpace(urls[i])
@@ -51,7 +55,7 @@ func main() {
 	}
 	reader := transactions.NewGRPCParticipant(peers)
 	defer reader.Close()
-	reader.AttemptTimeout = 2 * time.Second
+	reader.AttemptTimeout = *attemptTimeout
 	s := &demoServer{kv: kv, journal: &transactions.HTTPJournal{Endpoints: pool}, metadata: metadataAPI, clock: metadataAPI, reader: reader, addrs: addrs, metadataURLs: urls, probeClient: &http.Client{Timeout: 1500 * time.Millisecond}}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	if err := kv.Refresh(ctx); err != nil {
@@ -59,6 +63,7 @@ func main() {
 	}
 	cancel()
 	log.Printf("Distributed systems visualizer: http://%s (demo keys: %s, %s)", *listen, accountKeys[0], accountKeys[1])
+	log.Printf("visualizer timeouts: grpc-attempt=%s request=22s", *attemptTimeout)
 	server := &http.Server{Addr: *listen, Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
