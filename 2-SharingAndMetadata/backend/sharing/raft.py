@@ -46,6 +46,12 @@ class RaftNode:
         self.majority = len(peers) // 2 + 1
         self.lock = threading.RLock()
         self.round_lock = threading.Lock()
+        # Rounds are numbered as they start; ok_round is the latest that a
+        # majority acknowledged in ok_term. Read barriers reuse such a round
+        # when it started after the read arrived (batched ReadIndex).
+        self.round_seq = 0
+        self.ok_round = 0
+        self.ok_term = 0
         self.stop_event = threading.Event()
         # One outstanding RPC per peer. A blocked DNS/connect call must neither
         # hold up a healthy quorum nor accumulate unbounded background requests.
@@ -306,10 +312,14 @@ class RaftNode:
                 return 0
             round_term = self.term
             peers = [peer for peer in self.peers if peer != self.id]
+            self.round_seq += 1
+            seq = self.round_seq
         acknowledgments = self._quorum_round(peers, self._replicate_peer)
         with self.lock:
             if self.stop_event.is_set() or self.role != "leader" or self.term != round_term:
                 return 0
+            if acknowledgments >= self.majority:
+                self.ok_round, self.ok_term = seq, round_term
             last_index = self.store.raft_state()[3]
             matches = {self.id: last_index, **self.match_index}
             new_commit = self.commit_index
@@ -333,7 +343,15 @@ class RaftNode:
             if self.role != "leader":
                 raise RuntimeError("node is not the Raft leader")
             term = self.term
-        acknowledgments = self.replicate_round()
+            ticket = self.round_seq
+        acknowledgments = 0
+        if self.round_lock.acquire(timeout=5):
+            try:
+                with self.lock:
+                    shared = self.ok_round > ticket and self.ok_term == term
+                acknowledgments = self.majority if shared else self._replicate_round_locked()
+            finally:
+                self.round_lock.release()
         with self.lock:
             current_term_committed = any(
                 self.store.log_term(index) == term
