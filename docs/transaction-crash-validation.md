@@ -10,10 +10,10 @@ Run from the repository root with the existing registered six-container
 transaction deployment and no competing workloads:
 
 ```powershell
-python .local-tests/run_docker_tests.py --check-go --tests coordinator-crash-windows
+python scripts/validation/run_docker_tests.py --check-go --tests coordinator-crash-windows
 ```
 
-The local runner and probe remain Git-ignored. The runner builds Linux binaries
+The runner and probes are checked in under `scripts/validation/`; raw run evidence remains Git-ignored. The runner builds Linux binaries
 for the source image's amd64/arm64 architecture. A fresh cold backup briefly stops
 and resumes the source. Restore creates six new volumes and an isolated network
 without host ports. Only positively identified, stopped clone containers receive

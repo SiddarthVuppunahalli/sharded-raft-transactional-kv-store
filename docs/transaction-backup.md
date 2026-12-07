@@ -119,7 +119,7 @@ ownership and failure cleanup without a Docker daemon. `go vet ./...` passes.
 The ignored runner provides the real-engine gate:
 
 ```powershell
-python .local-tests/run_docker_tests.py --check-go --tests backup-restore
+python scripts/validation/run_docker_tests.py --check-go --tests backup-restore
 ```
 
 Run with the existing registered transaction cluster and no competing workload.

@@ -46,6 +46,7 @@ type options struct {
 
 func main() {
 	var o options
+	attemptTimeout := flag.Duration("attempt-timeout", time.Second, "timeout for each gRPC attempt; bounded by op-timeout")
 	addrs := flag.String("addrs", envOr("KV_ADDRS", "localhost:7001,localhost:7002,localhost:7003"), "node addresses ordered by node id")
 	flag.StringVar(&o.httpURL, "http-url", envOr("KV_HTTP_URL", ""), "send requests through the metadata router's HTTP API at this base URL (e.g. http://metadata:8080) instead of gRPC nodes")
 	flag.StringVar(&o.workload, "workload", "kv", "kv | linear | bank")
@@ -62,6 +63,9 @@ func main() {
 	flag.DurationVar(&o.checkTime, "check-timeout", 2*time.Minute, "linear workload: porcupine checker timeout")
 	flag.StringVar(&o.visualize, "visualize", "", "linear workload: write porcupine HTML visualization here")
 	flag.Parse()
+	if *attemptTimeout <= 0 {
+		log.Fatal("attempt-timeout must be positive")
+	}
 	o.addrs = strings.Split(*addrs, ",")
 	if o.label == "" {
 		o.label = o.workload
@@ -72,6 +76,8 @@ func main() {
 		log.Fatal(err)
 	}
 	defer c.Close()
+	c.AttemptTimeout = *attemptTimeout
+	log.Printf("benchmark timeouts: operation=%s grpc-attempt=%s", o.opTimeout, *attemptTimeout)
 	ctx := context.Background()
 	if o.httpURL == "" {
 		_ = c.Refresh(ctx)
