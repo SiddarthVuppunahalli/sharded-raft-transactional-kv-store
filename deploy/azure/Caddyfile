@@ -1,0 +1,28 @@
+# Public entry point on VM 1: HTTPS with an automatic Let's Encrypt
+# certificate, HTTP redirected to HTTPS, security headers, a request size
+# limit, and a password on the admin controls (split / rebalance).
+# The web UI itself listens only on 127.0.0.1:3000.
+{$SITE_ADDRESS} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	request_body {
+		max_size 1MB
+	}
+
+	@admin path /api/admin/*
+	basic_auth @admin {
+		{$ADMIN_USER} {$ADMIN_HASH}
+	}
+
+	reverse_proxy 127.0.0.1:3000
+}

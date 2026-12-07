@@ -21,3 +21,5 @@ deploy/azure/.state
 deploy/azure/.known_hosts
 deploy/azure/.env
 deploy/azure/.deploy-*.log
+deploy/azure/.admin
+deploy/azure/.site

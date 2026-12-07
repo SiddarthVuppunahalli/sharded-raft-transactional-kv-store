@@ -6,7 +6,8 @@
 #   deploy/azure/azure.sh up           create the VMs and network, then deploy
 #   deploy/azure/azure.sh deploy       ship the committed code (HEAD) to the VMs and restart
 #   deploy/azure/azure.sh status       containers, ranges and leaders
-#   deploy/azure/azure.sh url          the web UI address
+#   deploy/azure/azure.sh url          the web UI address (HTTPS)
+#   deploy/azure/azure.sh admin        the login for the UI's admin controls (split / rebalance)
 #   deploy/azure/azure.sh bench [kv|bank|linear] [seconds]
 #   deploy/azure/azure.sh crash N | restart N | isolate N | delay N 100ms | heal [N]
 #   deploy/azure/azure.sh chaos [seconds]
@@ -17,6 +18,7 @@
 #   RG=kvstore-rg  LOCATION=centralus  VM_SIZE=Standard_B2ps_v2 (ARM64)  IMAGE=<Ubuntu 22.04 arm64>
 #   SUBSCRIPTION=<name or id; default: the CLI's current subscription>
 #   SSH_CIDR=<your public IP>/32  UI_CIDR=*  AUTO_SPLIT_KEYS=0
+#   DNS_LABEL=<label for <label>.<location>.cloudapp.azure.com; default: random>
 #
 # The Azure CLI runs from its official Docker image when `az` is not installed.
 set -euo pipefail
@@ -24,6 +26,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 HERE="$ROOT/deploy/azure"
 STATE="$HERE/.state"
+SITE="$HERE/.site"     # the UI's DNS label
+ADMIN="$HERE/.admin"   # admin login: line 1 user:password, line 2 bcrypt hash
 RG="${RG:-kvstore-rg}"
 # Defaults fit Azure for Students: its allowed regions include centralus and
 # its quota covers the ARM64 Bpsv2 family (the images build natively on ARM).
@@ -118,6 +122,25 @@ cmd_up() {
   cmd_deploy
 }
 
+# Public entry point: a DNS name on VM 1's IP (needed for the Let's Encrypt
+# certificate) and HTTPS through the firewall. Safe to run repeatedly.
+ensure_web() {
+  [ -s "$SITE" ] || echo "${DNS_LABEL:-kvstore-$(openssl rand -hex 3)}" >"$SITE"
+  az network nsg rule show -g "$RG" --nsg-name kv-nsg -n https -o none 2>/dev/null \
+    || az network nsg rule create -g "$RG" --nsg-name kv-nsg -n https --priority 120 \
+      --source-address-prefixes "$UI_CIDR" --destination-port-ranges 443 --access Allow --protocol Tcp -o none
+  az network public-ip update -g "$RG" -n kv1PublicIP --dns-name "$(cat "$SITE")" -o none
+}
+
+site_address() { echo "$(cat "$SITE").$LOCATION.cloudapp.azure.com"; }
+
+ensure_admin() {
+  [ -s "$ADMIN" ] && return 0
+  local pw; pw="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)"
+  (umask 077; printf 'admin:%s\n%s\n' "$pw" \
+    "$(docker run --rm caddy:2 caddy hash-password --plaintext "$pw" | tr -d '\r')" >"$ADMIN")
+}
+
 env_file() {
   local n=$1 kv="" khttp="" mraft="" mhttp="" murls="" rnodes=""
   for i in "${NODES[@]}"; do
@@ -136,6 +159,12 @@ METADATA_HTTP_PEERS=$mhttp
 RANGE_NODES=$rnodes
 AUTO_SPLIT_KEYS=$AUTO_SPLIT_KEYS
 EOF
+  if [ "$n" = 1 ]; then
+    # Single quotes keep Compose from expanding the $ signs in the hash.
+    echo "SITE_ADDRESS=$(site_address)"
+    echo "ADMIN_USER=$(head -1 "$ADMIN" | cut -d: -f1)"
+    echo "ADMIN_HASH='$(sed -n 2p "$ADMIN")'"
+  fi
 }
 
 deploy_one() {
@@ -154,13 +183,16 @@ deploy_one() {
 cmd_deploy() {
   [ -z "$(git -C "$ROOT" status --porcelain -- . ':!deploy/azure/.state' ':!deploy/azure/.known_hosts')" ] \
     || echo "note: uncommitted changes are not deployed; deploying commit $(git -C "$ROOT" rev-parse --short HEAD)"
+  ensure_admin
+  ensure_web
+  log "public entry point: https://$(site_address)"
   log "building and starting on all VMs (first build takes a few minutes)"
   local pids=()
   for n in "${NODES[@]}"; do deploy_one "$n" & pids+=($!); done
   for p in "${pids[@]}"; do wait "$p"; done
   cmd_register
   cmd_status
-  log "web UI: http://$(public_ip 1)"
+  log "web UI: $(cmd_url)   (admin login: $0 admin)"
 }
 
 cmd_register() {
@@ -190,7 +222,13 @@ PY
 )"
 }
 
-cmd_url() { echo "http://$(public_ip 1)"; }
+cmd_url() { if [ -s "$SITE" ]; then echo "https://$(site_address)"; else echo "http://$(public_ip 1)"; fi; }
+
+cmd_admin() {
+  [ -s "$ADMIN" ] || die "no admin login yet; run: $0 deploy"
+  echo "user: $(head -1 "$ADMIN" | cut -d: -f1)"
+  echo "password: $(head -1 "$ADMIN" | cut -d: -f2-)"
+}
 
 cmd_bench() {
   local workload=${1:-bank} secs=${2:-20} addrs
@@ -243,7 +281,7 @@ cmd_down() {
 }
 
 case "${1:-}" in
-  login | up | deploy | register | status | url | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
+  login | up | deploy | register | status | url | admin | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
     c=$1; shift; "cmd_$c" "$@" ;;
-  *) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac
