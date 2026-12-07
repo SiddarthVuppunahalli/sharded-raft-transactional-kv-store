@@ -1,19 +1,30 @@
 # Project visualizer
 
-A local dashboard for the distributed KV project. Plain HTML/CSS/JavaScript is
+A scene-based local demo for the distributed KV project. Plain HTML/CSS/JavaScript is
 embedded in `cmd/kvvisualizer`; a Go HTTP adapter calls existing gRPC and metadata
 APIs. No frontend build, npm install, database or core protocol changes are
 required. Snapshot handles are a bounded in-memory convenience, not stored data.
 
 | View | Data and interaction |
 |---|---|
-| Live cluster | Per-node replicas, leader/follower state, terms, committed/applied indexes, range highlighting and individual metadata endpoint lookup probes |
-| Overview | The project's four components and a clearly labeled conceptual proposal/commit/apply explanation |
-| Routing & sharding | Arbitrary key lookup, actual boundaries/replica set/leader hint and highlighted placement |
-| Transactions & 2PC | Two-account transfers, guards, explicit terminal decisions, acknowledgments, stale-write conflicts and same-payload retries |
-| MVCC snapshots | Metadata-issued timestamp capture, actual rereads at the held timestamp and comparison with a newly issued timestamp |
-| Failures & storage | Manual crash/partition/delay recipes, live cluster observations and an account-balance baseline check across an externally performed restart |
-| Evaluation | Browser-local import of actual kvbench JSON, throughput comparison, latency/count summaries and per-second completed/error charts |
+| Locate a key | Live lookup highlights a range's replicas and metadata leader hint on the adjacent topology |
+| Move money | Two-account transfers, conserved total, durable decisions and participant acknowledgments; optional stale-write conflict and identical-request retry |
+| Lose a leader | External terminal fault recipes next to live node roles; optional restart/balance verification |
+| Read the past | Hold a timestamp, make a transfer, and reread both historical and current values from the database |
+| Shared topology | Client, configured metadata endpoints and KV range replicas; consistent range colors and self-reported leader roles |
+| Observed events | Latest eight browser observations: reachability/leader changes, balances, requests, decisions and acknowledgments |
+| Reference & results | Architecture explanation and browser-local import of recorded benchmark JSON |
+| Expandable diagnostics | Terms, committed/applied indexes, endpoint URLs, raw metadata and transaction records |
+
+The topology stays beside the active experiment on desktop, and stacks above it
+on smaller screens. Links describe logical placement/coordination, not captured
+network messages. Metadata boxes represent configured endpoints and their lookup
+checks; they do not assert metadata Raft leader roles or infer unconfigured peers.
+Event timestamps are observation times. Five-second polling can miss brief
+intermediate states; the timeline is not a complete protocol trace. Events are
+browser-local and are cleared on reload; restored request history is not replayed
+as new protocol events. A reported commit is shown separately from acknowledgment
+completion, and unknown outcomes remain unknown until resolved.
 
 The external [maintenance workflow](maintenance-migration.md) creates a new deployment
 with split boundaries and different physical placements. This UI can observe that
@@ -65,36 +76,35 @@ use the container mode to demonstrate metadata endpoint failover.
 
 ## Suggested whole-project demo
 
-Click **Start walkthrough** to navigate six concepts. The walkthrough does not
+Click **Start walkthrough** to navigate four scenes. The walkthrough does not
 initialize data, submit transfers or inject faults automatically.
 
-1. **Overview / cluster:** highlight each range. Explain why one KV node can lead
-   one range and follow another. Point out terms and committed/applied indexes.
-   Expand metadata endpoints: a successful check means a valid lookup was served,
-   possibly forwarded; it does not reveal the metadata Raft leader.
-2. **Routing:** trace `b-viz-alice`, then `x-viz-bob`. Show different half-open
+1. **Locate a key:** trace `b-viz-alice`, then `x-viz-bob`. Show different half-open
    ranges, replica sets and metadata leader hints. Explain that physical range
    splitting/movement uses the separate maintenance workflow and a new epoch.
-3. **Transactions:** click **Initialize / reset to 100 each**, then transfer 10.
+2. **Move money:** click **Initialize / reset to 100 each**, then transfer 10.
    Show 90/110, total 200, COMMITTED and acknowledgments from both ranges. Click
-   **Show stale-write conflict**: the first guarded transfer commits, and a second
+   **Try a stale-write conflict**, then **Show stale-write conflict**: the first guarded transfer commits, and a second
    request using the same original comparisons aborts. With no other writer, this
    leaves 80/120. This is a controlled stale-write demo, not simultaneous scheduling.
-4. **MVCC:** capture a snapshot. Go to Transactions, commit another transfer, then
+3. **Lose a leader:** choose a target container and fault recipe. Run the
+   commands externally, observe the topology and event strip, and try a transfer
+   through survivors. Restore/heal the cluster. For optional persistence, expand
+   the restart check, capture a baseline with no writers, run
+   `docker restart kv1 kv2 kv3`, then verify without resetting/transferring.
+   A matching baseline checks balances; the adapter cannot verify the external
+   restart itself or establish survival of host loss.
+4. **Read the past:** capture a snapshot. Go to Move money, commit another transfer, then
    return and click **Re-read old + latest**. The old values should remain fixed
    while the latest read sees the new balances. Both sides are read again from the
    database using real timestamps; the old column is not a cached capture replay.
-5. **Failures/storage:** choose a target container and fault recipe. Run the
-   commands externally, observe the cluster and try a transfer through survivors.
-   Restore/heal the cluster. For persistence, capture a baseline with no writers,
-   run `docker restart kv1 kv2 kv3`, then verify without resetting/transferring.
-   A matching baseline checks the observed balances; the adapter does not verify
-   that you actually performed a restart or that every file survived host loss.
-6. **Evaluation:** select actual files such as `results/transactions-bank.json`
-   and `results/transactions-bank-leader-crash.json`. Compare reported throughput,
-   latency, correctness and per-second activity. These are recorded experiments,
-   not live counters or newly run benchmarks. Use compatible configurations for
-   performance comparisons; source files may predate your final integrated build.
+
+Optional supporting evidence: open **Reference & results** for architecture notes
+and recorded evaluation. Import actual benchmark JSON and compare equivalent
+configurations. These measurements are recorded experiments, not live counters
+or freshly run audits. Expand **Inspect raw replica state & metadata endpoints**
+when explaining Raft terms and indexes. The main presentation can stay focused
+on operation, placement, decision and result.
 
 The partition/delay recipes use the existing `faults/` scripts, Bash and the
 checked-in three-node Compose network layout. They are displayed, never executed
@@ -161,6 +171,7 @@ go test ./cmd/kvvisualizer -count=1 -timeout=60s
 go vet ./cmd/kvvisualizer
 node --check cmd/kvvisualizer/web/app.js
 node --check cmd/kvvisualizer/web/project.js
+node --check cmd/kvvisualizer/web/presentation.js
 node --test cmd/kvvisualizer/benchmark_test.cjs cmd/kvvisualizer/frontend_test.cjs
 ```
 
@@ -171,3 +182,12 @@ tests also cover held timestamp rereads, topology mismatch/expiration, exact Raf
 indexes and metadata probe failures. Dependency-free JavaScript checks cover
 benchmark parsing and frontend interactions with a DOM fixture; they do not
 render CSS or substitute for a real-cluster browser rehearsal.
+
+December 7 local browser check: routing, a held snapshot, a one-unit transfer,
+COMMITTED plus 2/2 acknowledgments, and actual old/current reads were verified
+against the running cluster. Held balances were 70/130 while the latest read was
+69/131; a reverse transfer restored the original 70/130, total 200. The recovery
+scene's controls were inspected without injecting another fault. Seven JavaScript
+tests and selected Go adapter/MVCC/embedded-asset tests passed. Cloud layout,
+metadata endpoint failover and fault-scene rendering still require rehearsal on
+the deployed topology.

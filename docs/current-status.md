@@ -4,6 +4,24 @@ This maps the saved project scope checklist to the current checkout. Historical
 checkpoints in `transactions-plan.md` describe progress at their stated dates;
 later passing results supersede earlier pending gates.
 
+## Four-workstream handoff
+
+All evidence here is from the local deployment unless explicitly stated otherwise.
+No multi-machine Azure run has been verified in this checkout.
+
+| Workstream | Verified progress | Next deliverable / completion boundary |
+|---|---|---|
+| 1. Metadata stall and performance | The sustained stall stopped occurring in the tested 16-worker baselines after five-second attempts were used. All three baseline mixes completed writes without deadline errors. Bank clean/chaos observed 33 audits and zero balance violations; chaos had transient timeouts. Recovery/history-scan optimizations and consistent timeout defaults are implemented. | Treat the original demo blocker as mitigated locally. Verify the final build and repeat baseline/bank checks on Azure. Higher-load stability, including 64 workers with the new configuration, is not established. |
+| 2. Visualizer and demo workflow | Four scenes: locate a key, move money, lose a leader, read the past. Shared topology, range colors, observed-event timeline and expandable diagnostics are implemented. Live browser checks verified routing, committed transfer with 2/2 acknowledgments and historical/current reads; the reverse transfer restored original balances. Seven JS tests and selected Go tests passed. | Rebuild the UI image, rehearse every scene on Azure and verify the presentation while a VM is down. Live request/protocol animation is proposed, not implemented; it needs correlated backend events and a browser stream. Current topology links explain relationships and the timeline records observations. |
+| 3. Azure infrastructure and deployment | Local Compose runs three KV processes plus three replicated metadata processes with independent persistent volumes. | Provision three VMs, preferably one KV and one metadata process on each. Configure private peer addresses, storage and restricted access; deploy identical image versions, register ranges and verify a cross-range transfer. Azure readiness is pending, not inferred from local Compose success. |
+| 4. Failure testing and integration validation | Local clean/chaos bank, active leader/follower crash workloads and five crash plus five isolation timing trials completed. Mean first-write recovery was 5.7s after crash and 15.4s after isolation; isolation reached 17.6s. Historical source validation passed 11 scenarios before subsequent changes. | Adapt fault tools to the three machines. Test complete VM loss (KV and metadata together), quorum recovery, replica catch-up, restart persistence and bank invariants; preserve logs/evidence. Revalidate the final build. The maintenance split/movement Docker gate also remains pending. |
+
+Workstreams 2-4 remain open against their Azure acceptance criteria. The next
+integration checkpoint is all six database processes communicating across the
+three VMs, followed by one successful cross-range transfer. Deployment/remote
+test preparation can proceed alongside visualizer work. Request animation is a
+bounded enhancement and should not postpone the deployed-demo checkpoint.
+
 Current timeout policy: public gRPC client attempts now default to five seconds
 through the Go client, kvbench, kvctl, visualizer and evaluation runner. CLI
 operations default to ten seconds, readiness/probe writes use ten-second budgets,
@@ -26,7 +44,7 @@ build remains outstanding.
 | Coordinator crash recovery | Implemented | Four instrumented SIGKILL boundaries passed historically; not exhaustive interleavings |
 | APIs, Compose, crash/partition/delay tooling | Implemented | Transaction overlay is required; base deployment has no public transaction handler |
 | Throughput, latency, failover and correctness evaluation | Tooling available; final measurements pending | Runner now selects the transaction overlay and rejects incomplete evidence; rerun on the final build and write conclusions |
-| Whole-project visualizer | Implemented; local smoke check confirmed by user | Rebuilt UI works with five-second attempts; complete cloud walkthrough and failure rehearsal remain pending |
+| Whole-project visualizer | Four-scene presentation implemented and locally checked | Shared topology, range highlighting, observed events, transfers and real MVCC reads checked in browser; cloud walkthrough and fault rehearsal remain pending |
 | Reproducible recovery validation | Historical packaged runner passed; updated metadata pending | All 11 source scenarios passed in run `20261206-225933-ebc3d7`; December 7 metadata performance changes require fresh validation |
 
 ## Submission gates
