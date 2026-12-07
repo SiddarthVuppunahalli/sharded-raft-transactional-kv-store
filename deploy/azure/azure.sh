@@ -37,7 +37,7 @@ log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
 az() {
-  if command -v az >/dev/null 2>&1; then
+  if type -P az >/dev/null 2>&1; then
     command az "$@"
   else
     mkdir -p "$HOME/.azure"
@@ -48,7 +48,7 @@ az() {
 
 # The CLI container sees this directory as /work.
 cloud_init_path() {
-  if command -v az >/dev/null 2>&1; then echo "$HERE/cloud-init.yml"; else echo /work/cloud-init.yml; fi
+  if type -P az >/dev/null 2>&1; then echo "$HERE/cloud-init.yml"; else echo /work/cloud-init.yml; fi
 }
 
 public_ip() {
