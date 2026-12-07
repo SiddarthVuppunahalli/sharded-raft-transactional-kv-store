@@ -45,7 +45,6 @@ class RaftNode:
         self.store = store
         self.majority = len(peers) // 2 + 1
         self.lock = threading.RLock()
-        self.proposal_lock = threading.Lock()
         self.round_lock = threading.Lock()
         self.stop_event = threading.Event()
         # One outstanding RPC per peer. A blocked DNS/connect call must neither
@@ -296,34 +295,38 @@ class RaftNode:
         if not self.round_lock.acquire(timeout=5):
             return 0
         try:
-            with self.lock:
-                if self.role != "leader":
-                    return 0
-                round_term = self.term
-                peers = [peer for peer in self.peers if peer != self.id]
-            acknowledgments = self._quorum_round(peers, self._replicate_peer)
-            with self.lock:
-                if self.stop_event.is_set() or self.role != "leader" or self.term != round_term:
-                    return 0
-                last_index = self.store.raft_state()[3]
-                matches = {self.id: last_index, **self.match_index}
-                new_commit = self.commit_index
-                for index in range(last_index, self.commit_index, -1):
-                    if self.store.log_term(index) == self.term:
-                        replicated = sum(1 for peer in self.peers if matches.get(peer, 0) >= index)
-                        if replicated >= self.majority:
-                            new_commit = index
-                            break
-                if new_commit > self.commit_index:
-                    self.commit_index = new_commit
-                    self.store.set_commit_index(new_commit)
-            if new_commit > 0:
-                self.results.update(self.store.apply_committed())
-                # The next heartbeat/round propagates leaderCommit. A second
-                # synchronous fan-out would again wait behind a dead minority.
-            return acknowledgments
+            return self._replicate_round_locked()
         finally:
             self.round_lock.release()
+
+    def _replicate_round_locked(self) -> int:
+        """One replication round; the caller holds round_lock."""
+        with self.lock:
+            if self.role != "leader":
+                return 0
+            round_term = self.term
+            peers = [peer for peer in self.peers if peer != self.id]
+        acknowledgments = self._quorum_round(peers, self._replicate_peer)
+        with self.lock:
+            if self.stop_event.is_set() or self.role != "leader" or self.term != round_term:
+                return 0
+            last_index = self.store.raft_state()[3]
+            matches = {self.id: last_index, **self.match_index}
+            new_commit = self.commit_index
+            for index in range(last_index, self.commit_index, -1):
+                if self.store.log_term(index) == self.term:
+                    replicated = sum(1 for peer in self.peers if matches.get(peer, 0) >= index)
+                    if replicated >= self.majority:
+                        new_commit = index
+                        break
+            if new_commit > self.commit_index:
+                self.commit_index = new_commit
+                self.store.set_commit_index(new_commit)
+        if new_commit > 0:
+            self.results.update(self.store.apply_committed())
+            # The next heartbeat/round propagates leaderCommit. A second
+            # synchronous fan-out would again wait behind a dead minority.
+        return acknowledgments
 
     def read_barrier(self) -> None:
         with self.lock:
@@ -342,23 +345,33 @@ class RaftNode:
                 raise RuntimeError("Raft majority is unavailable")
 
     def propose(self, command: dict) -> dict | int | None:
-        with self.proposal_lock:
+        # Group commit: proposals that arrive while a round is in flight are
+        # appended to the log and all ride the next round together. A proposer
+        # whose entry an earlier round already committed (and applied, since
+        # rounds apply under round_lock) returns without another round.
+        with self.lock:
+            if self.role != "leader":
+                raise RuntimeError("node is not the Raft leader")
+            proposal_term = self.term
+            index = self.store.append_local(self.term, {"kind": "command", "command": command})
+            self.match_index[self.id] = index
+        if not self.round_lock.acquire(timeout=5):
+            raise RuntimeError("Raft majority is unavailable; write outcome is unknown")
+        try:
             with self.lock:
-                if self.role != "leader":
-                    raise RuntimeError("node is not the Raft leader")
-                proposal_term = self.term
-                index = self.store.append_local(self.term, {"kind": "command", "command": command})
-                self.match_index[self.id] = index
-            acknowledgments = self.replicate_round()
+                committed = self.role == "leader" and self.term == proposal_term and self.commit_index >= index
+            acknowledgments = self.majority if committed else self._replicate_round_locked()
             with self.lock:
                 if self.role != "leader" or self.term != proposal_term:
                     raise RuntimeError("Raft leadership changed; write outcome is unknown")
                 if acknowledgments < self.majority or self.commit_index < index:
                     raise RuntimeError("Raft majority is unavailable; write outcome is unknown")
                 result = self.results.pop(index, None)
-                if isinstance(result, str):
-                    raise ValueError(result)
-                return result
+        finally:
+            self.round_lock.release()
+        if isinstance(result, str):
+            raise ValueError(result)
+        return result
 
 
 def serve_raft(node: RaftNode, address: tuple[str, int]) -> ThreadingHTTPServer:
