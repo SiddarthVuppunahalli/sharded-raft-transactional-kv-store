@@ -15,3 +15,9 @@ scripts/commit-*-checkpoint.ps1
 
 # Local data backups contain database state and configuration.
 .local-backups/
+
+# Azure deployment state (IPs, host keys, per-VM env, logs)
+deploy/azure/.state
+deploy/azure/.known_hosts
+deploy/azure/.env
+deploy/azure/.deploy-*.log

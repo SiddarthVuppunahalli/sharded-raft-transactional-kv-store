@@ -1,0 +1,67 @@
+# One Azure VM of the 3-VM deployment: a range node (kv), a metadata replica,
+# and on VM 1 the web UI. Containers use host networking so the nodes talk
+# over the VMs' private network. Values come from the .env file that
+# deploy/azure/azure.sh writes on each VM.
+name: kvstore
+
+services:
+  kv:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: kvstore:dev
+    container_name: kv
+    network_mode: host
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    environment:
+      KV_ID: ${NODE_ID}
+      KV_LISTEN: ":7000"
+      KV_PEERS: ${KV_PEERS}
+      KV_SPLITS: "m"
+      KV_DATA_DIR: /data
+      KV_HTTP_LISTEN: ":8081"
+      KV_HTTP_PEERS: ${KV_HTTP_PEERS}
+      KV_METADATA_URL: http://127.0.0.1:8080
+      KV_METADATA_URLS: ${METADATA_URLS}
+      KV_TRANSACTIONS: "true"
+      KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
+      KV_AUTO_REBALANCE: "true"
+      KV_AUTO_SPLIT_KEYS: ${AUTO_SPLIT_KEYS:-0}
+    volumes: [kv-data:/data]
+
+  metadata:
+    build:
+      context: ../..
+      dockerfile: 2-SharingAndMetadata/Dockerfile
+    image: kvstore-metadata:dev
+    container_name: metadata
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      METADATA_NODE_ID: ${NODE_ID}
+      METADATA_HTTP_ADDR: 0.0.0.0:8080
+      METADATA_RAFT_ADDR: 0.0.0.0:9090
+      METADATA_PEERS: ${METADATA_PEERS}
+      METADATA_HTTP_PEERS: ${METADATA_HTTP_PEERS}
+      RANGE_NODES: ${RANGE_NODES}
+    volumes: [metadata-data:/data]
+
+  ui:
+    image: kvstore-metadata:dev
+    profiles: [ui]
+    container_name: ui
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://127.0.0.1:8080
+      FRONTEND_HOST: 0.0.0.0
+      FRONTEND_PORT: "80"
+    volumes: [../../2-SharingAndMetadata/frontend:/frontend:ro]
+    command: ["python", "/frontend/dev_server.py"]
+    depends_on: [metadata]
+
+volumes:
+  kv-data:
+  metadata-data:
