@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +43,7 @@ type Config struct {
 	ListenAddr                string
 	Peers                     map[uint64]string // node id -> advertised address (includes self)
 	Ranges                    []multiraft.RangeDescriptor
+	RangeReplicas             map[uint64][]uint64 // nil: every peer hosts every range; otherwise explicit static placement
 	RequestTimeout            time.Duration
 	HTTPListenAddr            string                    // "" = no HTTP range API
 	HTTPPeers                 map[uint64]string         // node id -> advertised HTTP host:port
@@ -90,6 +90,9 @@ type applyResult struct {
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	if err := validatePlacement(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.EnableTopologyFencing && !cfg.EnableTransactions {
 		return nil, fmt.Errorf("topology fencing requires transaction mode")
 	}
@@ -133,20 +136,23 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	n.transport = tr
 
-	peerIDs := make([]uint64, 0, len(cfg.Peers))
-	for id := range cfg.Peers {
-		peerIDs = append(peerIDs, id)
-	}
-	sort.Slice(peerIDs, func(i, j int) bool { return peerIDs[i] < peerIDs[j] })
-	raftPeers := make([]raft.Peer, len(peerIDs))
-	for i, id := range peerIDs {
-		raftPeers[i] = raft.Peer{ID: id}
-	}
 	pebbleSM := &pebbleStateMachine{byRange: map[uint64]*multiraft.PebbleStorage{}}
 	if cfg.DataDir != "" {
 		n.sm = pebbleSM
 	}
 	for _, desc := range cfg.Ranges {
+		peerIDs := configuredReplicaIDs(cfg, desc.ID)
+		hosted := false
+		raftPeers := make([]raft.Peer, len(peerIDs))
+		for i, id := range peerIDs {
+			raftPeers[i] = raft.Peer{ID: id}
+			if id == cfg.NodeID {
+				hosted = true
+			}
+		}
+		if !hosted {
+			continue
+		}
 		gc := multiraft.GroupConfig{
 			Descriptor: desc,
 			NodeID:     cfg.NodeID,
@@ -273,7 +279,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		go newLeaderReporter(n).run(ctx)
 		log.Printf("node %d reporting range leadership to configured metadata endpoints", n.cfg.NodeID)
 	}
-	log.Printf("node %d serving on %s with %d ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.cfg.Ranges), n.cfg.Peers)
+	log.Printf("node %d serving on %s with %d hosted ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.manager.Groups()), n.cfg.Peers)
 	return n.grpc.Serve(lis)
 }
 

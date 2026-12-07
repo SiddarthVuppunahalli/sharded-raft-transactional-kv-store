@@ -233,7 +233,7 @@ func (n *Node) handleStats(w http.ResponseWriter, r *http.Request) {
 	st := g.Status()
 	out := rangeStats{
 		RangeID: id, LeaderNodeID: st.Lead, CommitIndex: st.Commit,
-		AppliedIndex: n.appliedIndexOf(id), ReplicaCount: len(n.cfg.Peers),
+		AppliedIndex: n.appliedIndexOf(id), ReplicaCount: len(configuredReplicaIDs(n.cfg, id)),
 	}
 	switch sm := n.sm.(type) {
 	case *pebbleStateMachine:
@@ -298,10 +298,7 @@ func (n *Node) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		e := d.EndKey
 		out.EndKey = &e
 	}
-	ids := make([]uint64, 0, len(n.cfg.Peers))
-	for pid := range n.cfg.Peers {
-		ids = append(ids, pid)
-	}
+	ids := configuredReplicaIDs(n.cfg, id)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, pid := range ids {
 		role := "follower"

@@ -108,8 +108,7 @@ func main() {
 		for ctx.Err() == nil {
 			_ = c.Refresh(ctx)
 			ls := c.Leaders(ctx)
-			st, err := c.Status(ctx, list[0])
-			if err == nil && len(ls) == len(st.Ranges) && len(ls) > 0 {
+			if len(ls) == c.RangeCount() && len(ls) > 0 {
 				pctx, pcancel := context.WithTimeout(ctx, time.Second)
 				err = c.Put(pctx, []byte("__ready"), []byte("1"))
 				pcancel()

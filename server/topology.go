@@ -17,12 +17,13 @@ func (n *Node) localBinding(id uint64) (transactions.RangeBinding, error) {
 		return transactions.RangeBinding{}, fmt.Errorf("range %d membership transition is not supported by static transaction fencing", id)
 	}
 	voters := state.Config.Voters.IDs()
-	if len(voters) != len(n.cfg.Peers) {
+	expected := configuredReplicaIDs(n.cfg, id)
+	if len(voters) != len(expected) {
 		return transactions.RangeBinding{}, fmt.Errorf("range %d actual voters differ from configured static peers", id)
 	}
 	ids := make([]uint64, 0, len(voters))
-	for id := range voters {
-		if _, ok := n.cfg.Peers[id]; !ok {
+	for _, id := range expected {
+		if _, ok := voters[id]; !ok {
 			return transactions.RangeBinding{}, fmt.Errorf("range %d has an unconfigured voter", d.ID)
 		}
 		ids = append(ids, id)

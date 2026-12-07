@@ -7,6 +7,10 @@ It has no physical split, replica-movement or state-transfer API. The fence
 protects that deployment against inconsistent metadata edits and stale routing;
 it does NOT implement online split/move transactions.
 
+The [maintenance migration tool](maintenance-migration.md) preserves this fence:
+it exports latest values into a fresh deployment with a new layout/epoch and keeps
+old topology/history on the retained source. It does not edit pinned live ranges.
+
 Metadata now rejects structural changes to any range referenced by retained
 transaction history, including fully acknowledged COMMITTED and ABORTED records.
 Changing a leader hint or reordering the same replica IDs remains allowed.
@@ -53,9 +57,11 @@ or let owned records receive their explicit lease-expiry abort and recovery.
 
 ## Physical validation
 
-The current coordinator hosts all configured ranges. Before routed Begin it
-checks metadata boundaries and replica IDs against its local descriptors and
-actual stable Raft voters. Joint membership and learner transitions are rejected.
+Before routed Begin the coordinator checks metadata boundaries and replica IDs
+against its complete configured deployment layout. Default nodes host every range;
+explicit static placement can host only a subset. For hosted ranges it also checks
+actual stable Raft voters; remote serving participants independently check theirs.
+Joint membership and learner transitions are rejected.
 Participants independently check the journaled binding before public prepare or
 completion. New prepares require bound records when the flag is enabled. Latest
 and explicit snapshot reads validate their physical route too.

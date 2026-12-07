@@ -38,6 +38,7 @@ type transactionMetadataFixture struct {
 	failDecisionBefore    bool
 	blockCommitID         string
 	onBlockedCommit       func()
+	replicaSets           map[uint64][]uint64 // optional static-placement fixture override
 }
 
 func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -108,6 +109,9 @@ func (f *transactionMetadataFixture) RoundTrip(req *http.Request) (*http.Respons
 				expected := []transactions.RangeBinding{}
 				for _, id := range body.Participants {
 					b := transactions.RangeBinding{ID: id, ReplicaIDs: []uint64{1}}
+					if members, ok := f.replicaSets[id]; ok {
+						b.ReplicaIDs = members
+					}
 					if id == 1 {
 						b.EndKey = "m"
 					} else if id == 2 {

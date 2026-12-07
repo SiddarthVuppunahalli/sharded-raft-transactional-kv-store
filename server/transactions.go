@@ -124,7 +124,7 @@ func (t *transactionRuntime) Txn(ctx context.Context, req *kvpb.TxnRequest) (*kv
 			routes = append(routes, route)
 		}
 		if t.n.cfg.EnableTopologyFencing {
-			if err := t.n.validateLocalBinding(route.Range.Binding()); err != nil {
+			if err := t.n.validateRoutedBinding(route.Range.Binding()); err != nil {
 				return err
 			}
 		}

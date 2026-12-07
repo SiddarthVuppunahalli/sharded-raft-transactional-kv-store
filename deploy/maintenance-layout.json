@@ -1,0 +1,5 @@
+[
+  {"id":3,"startKey":"","endKey":"g","replicaIds":[1,2,3]},
+  {"id":4,"startKey":"g","endKey":"m","replicaIds":[2,3,4]},
+  {"id":2,"startKey":"m","endKey":"","replicaIds":[1,2,3]}
+]

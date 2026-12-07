@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -89,22 +90,63 @@ func (c *Client) Status(ctx context.Context, addr string) (*kvpb.StatusResponse,
 	return kvpb.NewAdminClient(conn).Status(ctx, &kvpb.StatusRequest{})
 }
 
-// Refresh reloads the range map / leaders from the first node that answers.
+// Refresh merges reachable nodes: static placements may host disjoint ranges.
+// Preserve previously known ranges during an outage and prefer self-reported
+// leaders. Probes run concurrently, each bounded by Status's timeout.
 func (c *Client) Refresh(ctx context.Context) error {
-	var lastErr error
+	type observation struct {
+		status *kvpb.StatusResponse
+		err    error
+	}
+	results := make(chan observation, len(c.addrs))
 	for _, a := range c.addrs {
-		st, err := c.Status(ctx, a)
-		if err != nil {
-			lastErr = err
+		go func(addr string) { st, err := c.Status(ctx, addr); results <- observation{st, err} }(a)
+	}
+	byID := map[uint64]*kvpb.RangeStatus{}
+	c.mu.RLock()
+	for _, r := range c.ranges {
+		byID[r.Range.RangeId] = r
+	}
+	c.mu.RUnlock()
+	var lastErr error
+	reachable := false
+	leaders := map[uint64]bool{}
+	for range c.addrs {
+		observed := <-results
+		if observed.err != nil {
+			lastErr = observed.err
 			continue
 		}
-		c.mu.Lock()
-		c.ranges = st.Ranges
-		c.mu.Unlock()
-		return nil
+		reachable = true
+		for _, r := range observed.status.Ranges {
+			if r == nil || r.Range == nil {
+				continue
+			}
+			id := r.Range.RangeId
+			selfLeader := r.RaftState == "StateLeader" && r.LeaderNodeId == observed.status.NodeId
+			if !leaders[id] || selfLeader {
+				byID[id] = r
+			}
+			if selfLeader {
+				leaders[id] = true
+			}
+		}
 	}
-	return fmt.Errorf("no node reachable: %w", lastErr)
+	if !reachable {
+		return fmt.Errorf("no node reachable: %w", lastErr)
+	}
+	ranges := make([]*kvpb.RangeStatus, 0, len(byID))
+	for _, r := range byID {
+		ranges = append(ranges, r)
+	}
+	sort.Slice(ranges, func(i, j int) bool { return ranges[i].Range.RangeId < ranges[j].Range.RangeId })
+	c.mu.Lock()
+	c.ranges = ranges
+	c.mu.Unlock()
+	return nil
 }
+
+func (c *Client) RangeCount() int { c.mu.RLock(); defer c.mu.RUnlock(); return len(c.ranges) }
 
 // Leaders returns range id -> leader node id, asking every reachable node and
 // trusting the node that reports itself as leader.

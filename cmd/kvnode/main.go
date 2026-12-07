@@ -38,6 +38,7 @@ func main() {
 	listen := flag.String("listen", env("KV_LISTEN", ":7000"), "listen address")
 	peers := flag.String("peers", env("KV_PEERS", "1=localhost:7000"), "comma-separated id=host:port for all nodes, including this one")
 	splits := flag.String("splits", env("KV_SPLITS", "m"), "comma-separated split keys; N splits create N+1 ranges")
+	layout := flag.String("range-layout-json", env("KV_RANGE_LAYOUT_JSON", ""), "optional complete static range/replica layout JSON; overrides splits")
 	dataDir := flag.String("data-dir", env("KV_DATA_DIR", ""), "directory for Pebble storage (empty = in-memory)")
 	httpListen := flag.String("http-listen", env("KV_HTTP_LISTEN", ""), "HTTP range API listen address for the metadata router, e.g. :8080 (empty = disabled)")
 	httpPeers := flag.String("http-peers", env("KV_HTTP_PEERS", ""), "id=host:port HTTP addresses of all nodes (default: --peers hosts with the --http-listen port)")
@@ -74,11 +75,20 @@ func main() {
 			httpPeerMap[id] = net.JoinHostPort(host, port)
 		}
 	}
+	ranges := RangesFromSplits(*splits)
+	var replicas map[uint64][]uint64
+	if *layout != "" {
+		ranges, replicas, err = multiraft.ParseLayout(*layout)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 	node, err := server.NewNode(server.Config{
 		NodeID:                    *id,
 		ListenAddr:                *listen,
 		Peers:                     peerMap,
-		Ranges:                    RangesFromSplits(*splits),
+		Ranges:                    ranges,
+		RangeReplicas:             replicas,
 		RequestTimeout:            *timeout,
 		DataDir:                   *dataDir,
 		HTTPListenAddr:            *httpListen,
