@@ -53,6 +53,7 @@ type Participant interface {
 }
 
 type Coordinator struct {
+	Observe           func(TraceEvent) // optional synchronous in-memory sink; must not perform I/O
 	Journal           Journal
 	Participant       Participant
 	OwnerToken        string         // opt-in; unique to this coordinator process incarnation
@@ -60,7 +61,12 @@ type Coordinator struct {
 	ParticipantRanges []RangeBinding // optional immutable descriptors bound at Begin
 }
 
-func (c *Coordinator) Begin(ctx context.Context, id string, ids []uint64, hash string) (Record, error) {
+func (c *Coordinator) Begin(ctx context.Context, id string, ids []uint64, hash string) (record Record, err error) {
+	defer func() {
+		if err == nil {
+			c.trace(id, "begin_confirmed", 0, record.Status)
+		}
+	}()
 	if len(c.ParticipantRanges) > 0 {
 		j, ok := c.Journal.(RoutedJournal)
 		if !ok {
@@ -177,11 +183,14 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 			in := requests[rid]
 			in.ID, in.Start = record.ID, record.Start
 			coordinatorCrashPoint("before-prepare", record, rid)
+			c.trace(record.ID, "prepare_sent", rid, "")
 			if err := c.Participant.Prepare(workCtx, rid, in); err != nil {
+				c.trace(record.ID, "prepare_unconfirmed", rid, "")
 				mu.Lock()
 				decision = "ABORTED"
 				mu.Unlock()
 			} else {
+				c.trace(record.ID, "prepare_confirmed", rid, "")
 				coordinatorCrashPoint("after-prepare", record, rid)
 			}
 		}()
@@ -197,8 +206,10 @@ func (c *Coordinator) CommitBegun(ctx context.Context, record Record, requests m
 		// whether metadata has already expired/decided this transaction.
 		err = fmt.Errorf("coordinator lease renewal stopped; decision unresolved")
 	} else if leased != nil {
+		c.trace(id, "decision_requested", 0, decision)
 		record, err = leased.DecideOwned(workCtx, id, decision, c.OwnerToken)
 	} else {
+		c.trace(id, "decision_requested", 0, decision)
 		record, err = c.Journal.Decide(ctx, id, decision)
 	}
 	stop()
@@ -248,6 +259,7 @@ func (c *Coordinator) deliver(ctx context.Context, r Record) error {
 	if r.Status != "COMMITTED" && r.Status != "ABORTED" {
 		return fmt.Errorf("cannot deliver an unknown decision")
 	}
+	c.trace(r.ID, "decision_confirmed", 0, r.Status)
 	acked := map[uint64]bool{}
 	for _, id := range r.Acknowledged {
 		acked[id] = true
@@ -257,13 +269,18 @@ func (c *Coordinator) deliver(ctx context.Context, r Record) error {
 		if acked[rid] {
 			continue
 		}
+		c.trace(r.ID, "finish_sent", rid, r.Status)
 		if err := c.Participant.Finish(ctx, rid, r.ID, r.Status, r.Commit); err != nil {
+			c.trace(r.ID, "delivery_unconfirmed", rid, r.Status)
 			failures = append(failures, err)
 			continue
 		}
 		coordinatorCrashPoint("after-finish", r, rid)
 		if err := c.Journal.Ack(ctx, r.ID, rid); err != nil {
+			c.trace(r.ID, "ack_unconfirmed", rid, r.Status)
 			failures = append(failures, err)
+		} else {
+			c.trace(r.ID, "ack_confirmed", rid, r.Status)
 		}
 	}
 	return errors.Join(failures...)
@@ -282,6 +299,7 @@ func (c *Coordinator) Recover(ctx context.Context) error {
 		if r.Status == "PENDING" || coordinatorCrashRecoveryPaused(r.ID) {
 			continue
 		}
+		c.trace(r.ID, "recovery_delivery", 0, r.Status)
 		if err := c.deliver(ctx, r); err != nil {
 			failures = append(failures, err)
 		}

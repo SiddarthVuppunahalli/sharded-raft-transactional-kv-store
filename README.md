@@ -1,10 +1,31 @@
 # Sharded, Strongly Consistent Distributed Key-Value Store
 
+## Project visualizer
+
+With the registered transaction cluster running, `go run ./cmd/kvvisualizer`
+serves the dashboard at <http://localhost:8090>. Explore live per-range Raft
+replicas, routing lookups, cross-range transfers, durable decisions, MVCC snapshot
+comparisons and balances across a restart. Import actual kvbench JSON for
+throughput, latency and error charts. A guided walkthrough follows the project
+concepts in presentation order.
+
+See [the visualizer guide](docs/transaction-visualizer.md) for setup and the Docker
+sidecar. Online splits/movement and packet tracing remain explicitly
+unavailable; the UI does not simulate successful migrations or protocol events.
+
 ## Abstract
 
-This project proposes a distributed key-value database that partitions keys into ranges and replicates each range with its own Raft consensus group (Multi-Raft). A metadata routing layer directs requests to the appropriate range leader and supports range splits and replica movement for horizontal scaling and shard balancing. Within a range, Raft provides leader election and durable log replication; quorum-backed reads and writes provide linearizable single-key operations while a majority of replicas is available. Multi-Version Concurrency Control (MVCC) keeps committed versions so transactions can read a consistent snapshot while other transactions write. For transactions spanning ranges, a durable coordinator uses two-phase commit (2PC) to record a single commit or abort decision across all participating Raft groups.
+This project implements a distributed key-value database that partitions keys into fixed ranges and replicates each range with its own Raft consensus group (Multi-Raft). A replicated metadata service directs requests to range leaders and allocates monotonic timestamps. Raft provides leader election and durable log replication. Multi-Version Concurrency Control (MVCC) retains committed versions for snapshot reads, and a durable two-phase commit (2PC) coordinator records a single commit or abort decision for transactions spanning ranges.
 
-The prototype will demonstrate replication, leader failover, range routing, concurrent transactions, and atomic cross-range writes. We will evaluate throughput, read and write latency, failover time, transaction completion, and correctness during node crashes and network partitions. The initial transaction isolation target is **snapshot isolation**; serializable cross-range transactions are outside the initial scope.
+The prototype supports replication, leader failover, range routing, concurrent transactions, and atomic cross-range writes. Transaction isolation targets **snapshot isolation**. The [maintenance migration tool](docs/maintenance-migration.md) exports latest values into fresh groups with split boundaries and different replica placements, retaining the old deployment and history. It starts a new snapshot/transaction epoch and still needs its real Docker gate. Transaction history fences live structural edits; serializable cross-range transactions and online migration are not implemented. See [current status](docs/current-status.md) for requirement mapping and remaining validation.
+
+## Run and evaluate
+
+Use the [transaction deployment guide](docs/transaction-deployment.md) to start and register the three-KV/three-metadata cluster. The base Compose file alone does not enable transactions.
+
+- [Evaluation and validation commands](docs/evaluation.md): performance workloads, failure tests, source identity, and result interpretation.
+- [Recorded validation evidence](docs/validation-evidence.json): selected results from earlier local Docker runs, with source-summary hashes.
+- [Visualizer walkthrough](docs/transaction-visualizer.md): routing, cross-range transfers, conflict detection, MVCC, and recovery scenes.
 
 ## Business Value
 
@@ -38,15 +59,16 @@ flowchart TB
     L2 --> S2[(Persistent log + MVCC versions)]
 ```
 
-Each range has three replicas and commits through a Raft majority. The metadata service stores the key-range map and allocates transaction timestamps; the router uses that map to find current leaders. Range splits and replica movement update the map as shards are balanced across nodes. For a cross-range transaction, the coordinator asks each participating leader to durably prepare; it then stores the final decision in the replicated metadata service before telling participants to commit or abort. After a crash, the coordinator replays that decision to finish any incomplete transaction. A range cannot accept new writes without a quorum, and prepared transactions may wait while the coordinator is unavailable.
+The default deployment gives each range three replicas and commits through a Raft majority. The default nodes host every range; an explicit static layout can place ranges on different subsets for maintenance migration. The metadata service stores the key-range map and allocates transaction timestamps. For a cross-range transaction, the coordinator asks each participating leader to durably prepare, then records the decision in replicated metadata before delivering commit or abort. Recovery replays terminal decisions; metadata leases explicitly abort abandoned owned transactions. A range cannot accept new writes without a quorum.
 
-## Proposed Technology Used
+## Technology used
 
-| Component | Proposed technology | Purpose |
+| Component | Technology | Purpose |
 | --- | --- | --- |
-| Service implementation | Go | Concurrency and network services |
+| KV services | Go | Concurrency, storage, and transaction services |
 | Inter-node communication | gRPC and Protocol Buffers | Typed APIs for routing, Raft transport, and transaction messages |
-| Consensus | `go.etcd.io/raft/v3` | Separate Raft state machines for each key range and replicated metadata |
+| Range consensus | `go.etcd.io/raft/v3` | Separate Raft state machines for each key range |
+| Metadata | Python, custom Raft, SQLite | Replicated routing, timestamp allocation, and transaction decisions |
 | Local storage | Pebble | Persistent Raft state and versioned key-value records |
 | Deployment | Docker Compose | Reproducible multi-node development and failure experiments |
 | Evaluation | Go tests and fault-injection scripts | Check transaction correctness, throughput, latency, and recovery under crashes and partitions |

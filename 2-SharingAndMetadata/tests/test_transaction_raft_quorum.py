@@ -2,6 +2,7 @@
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from backend.sharing.metadata import MetadataStore
 from backend.sharing.raft import RaftNode
@@ -112,6 +113,24 @@ class TransactionQuorumTest(unittest.TestCase):
         self.assertEqual(leader.term, 50)
         with self.assertRaises(RuntimeError):
             leader.propose({"type": "next_timestamp"})
+
+    def test_read_requires_current_term_commit_with_bounded_history_work(self):
+        (leader, _follower), _release = self.cluster()
+        # Fresh quorum contact alone is insufficient: a new leader still needs
+        # a committed entry in its own term, however large its old history is.
+        leader.role, leader.term, leader.commit_index = "leader", 7, 36000
+        with patch.object(leader, "replicate_round", return_value=leader.majority):
+            with patch.object(leader.store, "log_term", return_value=6) as lookup:
+                with self.assertRaisesRegex(RuntimeError, "majority"):
+                    leader.read_barrier()
+                self.assertEqual(lookup.call_count, 1)
+            with patch.object(leader.store, "log_term", return_value=7):
+                leader.read_barrier()
+            leader.commit_index = 0
+            with patch.object(leader.store, "log_term") as lookup:
+                with self.assertRaises(RuntimeError):
+                    leader.read_barrier()
+                lookup.assert_not_called()
 
 
 if __name__ == "__main__":

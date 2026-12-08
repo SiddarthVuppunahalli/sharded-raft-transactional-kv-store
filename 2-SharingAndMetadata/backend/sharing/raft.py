@@ -297,10 +297,16 @@ class RaftNode:
                 self.next_index[peer_id] = max(1, min(next_index - 1, conflict + 1))
         return False
 
-    def replicate_round(self) -> int:
+    def replicate_round(self, after: int | None = None) -> int:
+        """Run one replication round. With `after` (a round number), reuse a
+        majority-acknowledged round of the current term that started later."""
         if not self.round_lock.acquire(timeout=5):
             return 0
         try:
+            if after is not None:
+                with self.lock:
+                    if self.ok_round > after and self.ok_term == self.term:
+                        return self.majority
             return self._replicate_round_locked()
         finally:
             self.round_lock.release()
@@ -344,19 +350,12 @@ class RaftNode:
                 raise RuntimeError("node is not the Raft leader")
             term = self.term
             ticket = self.round_seq
-        acknowledgments = 0
-        if self.round_lock.acquire(timeout=5):
-            try:
-                with self.lock:
-                    shared = self.ok_round > ticket and self.ok_term == term
-                acknowledgments = self.majority if shared else self._replicate_round_locked()
-            finally:
-                self.round_lock.release()
+        acknowledgments = self.replicate_round(after=ticket)
         with self.lock:
-            current_term_committed = any(
-                self.store.log_term(index) == term
-                for index in range(self.commit_index, 0, -1)
-            )
+            # Raft log terms are nondecreasing. If any committed entry is from
+            # this term, the committed tip is too. Inspecting just the tip also
+            # bounds work while a newly elected leader's no-op is uncommitted.
+            current_term_committed = self.commit_index > 0 and self.store.log_term(self.commit_index) == term
             if self.role != "leader" or self.term != term:
                 raise RuntimeError("Raft leadership changed during read")
             if acknowledgments < self.majority or not current_term_committed:

@@ -7,7 +7,13 @@ NODES="${NODES:-3}"
 export COMPOSE_IGNORE_ORPHANS=True   # the router runs from an overlay file
 
 compose() {
-  if [[ "$NODES" == "5" ]]; then
+  if [[ "${KV_DEPLOYMENT:-base}" == "transactions" ]]; then
+    if [[ "$NODES" != "3" ]]; then
+      echo "The transaction overlay supports exactly three KV nodes" >&2
+      return 2
+    fi
+    docker compose -f "$ROOT/docker-compose.yml" -f "$ROOT/deploy/docker-compose.transactions.yml" "$@"
+  elif [[ "$NODES" == "5" ]]; then
     docker compose -f "$ROOT/docker-compose.yml" -f "$ROOT/deploy/docker-compose.5node.yml" "$@"
   else
     docker compose -f "$ROOT/docker-compose.yml" "$@"

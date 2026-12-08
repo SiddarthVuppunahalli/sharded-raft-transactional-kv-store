@@ -93,6 +93,16 @@ type rangeMetadata struct {
 func (n *Node) HTTPHandler() http.Handler {
 	mux := http.NewServeMux()
 	registerCrashInspection(mux, n)
+	mux.HandleFunc("GET /_debug/transactions/events", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		if !transactions.TraceID(id) {
+			http.Error(w, "invalid demo transaction ID", 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(n.traceLog.Read(id))
+	})
 	mux.HandleFunc("/_range/execute", n.handleExecute)
 	mux.HandleFunc("/_range/stats", n.handleStats)
 	mux.HandleFunc("/_range/metadata", n.handleMetadata)
@@ -236,7 +246,7 @@ func (n *Node) handleStats(w http.ResponseWriter, r *http.Request) {
 	st := g.Status()
 	out := rangeStats{
 		RangeID: id, LeaderNodeID: st.Lead, CommitIndex: st.Commit,
-		AppliedIndex: n.appliedIndexOf(id), ReplicaCount: len(n.cfg.Peers),
+		AppliedIndex: n.appliedIndexOf(id), ReplicaCount: len(configuredReplicaIDs(n.cfg, id)),
 	}
 	switch sm := n.sm.(type) {
 	case *pebbleStateMachine:
@@ -301,10 +311,7 @@ func (n *Node) handleMetadata(w http.ResponseWriter, r *http.Request) {
 		e := d.EndKey
 		out.EndKey = &e
 	}
-	ids := make([]uint64, 0, len(n.cfg.Peers))
-	for pid := range n.cfg.Peers {
-		ids = append(ids, pid)
-	}
+	ids := configuredReplicaIDs(n.cfg, id)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, pid := range ids {
 		role := "follower"

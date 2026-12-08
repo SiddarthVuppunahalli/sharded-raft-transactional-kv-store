@@ -12,11 +12,21 @@ import (
 // node hosting the range and use authoritative metadata decisions for Finish.
 // Public participant RPC registration and remote routing are separate work.
 func (n *Node) Prepare(ctx context.Context, rangeID uint64, intent transactions.Intent) error {
-	return n.proposeParticipant(ctx, rangeID, multiraft.TransactionCommand{Intent: &intent})
+	n.traceLog.Emit(transactions.TraceEvent{TransactionID: intent.ID, RangeID: rangeID, Kind: "prepare_received"})
+	err := n.proposeParticipant(ctx, rangeID, multiraft.TransactionCommand{Intent: &intent})
+	if err == nil {
+		n.traceLog.Emit(transactions.TraceEvent{TransactionID: intent.ID, RangeID: rangeID, Kind: "prepare_applied"})
+	}
+	return err
 }
 
 func (n *Node) Finish(ctx context.Context, rangeID uint64, id, status string, timestamp uint64) error {
-	return n.proposeParticipant(ctx, rangeID, multiraft.TransactionCommand{ID: id, Status: status, Timestamp: timestamp})
+	n.traceLog.Emit(transactions.TraceEvent{TransactionID: id, RangeID: rangeID, Kind: "finish_received", Decision: status})
+	err := n.proposeParticipant(ctx, rangeID, multiraft.TransactionCommand{ID: id, Status: status, Timestamp: timestamp})
+	if err == nil {
+		n.traceLog.Emit(transactions.TraceEvent{TransactionID: id, RangeID: rangeID, Kind: "finish_applied", Decision: status})
+	}
+	return err
 }
 
 func (n *Node) proposeParticipant(ctx context.Context, rangeID uint64, command multiraft.TransactionCommand) error {

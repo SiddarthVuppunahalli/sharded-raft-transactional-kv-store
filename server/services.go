@@ -127,10 +127,7 @@ func (s *adminService) Status(context.Context, *kvpb.StatusRequest) (*kvpb.Statu
 	for _, g := range s.n.manager.Groups() {
 		st := g.Status()
 		d := g.Descriptor()
-		ids := make([]uint64, 0, len(s.n.cfg.Peers))
-		for id := range s.n.cfg.Peers {
-			ids = append(ids, id)
-		}
+		ids := configuredReplicaIDs(s.n.cfg, d.ID)
 		resp.Ranges = append(resp.Ranges, &kvpb.RangeStatus{
 			Range:        &kvpb.RangeDescriptor{RangeId: d.ID, StartKey: []byte(d.StartKey), EndKey: []byte(d.EndKey), ReplicaNodeIds: ids},
 			LeaderNodeId: st.Lead,

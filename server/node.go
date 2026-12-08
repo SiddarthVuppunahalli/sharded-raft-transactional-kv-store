@@ -6,13 +6,13 @@ package server
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
 	"os"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +43,7 @@ type Config struct {
 	ListenAddr                string
 	Peers                     map[uint64]string // node id -> advertised address (includes self)
 	Ranges                    []multiraft.RangeDescriptor
+	RangeReplicas             map[uint64][]uint64 // nil: every peer hosts every range; otherwise explicit static placement
 	RequestTimeout            time.Duration
 	HTTPListenAddr            string                    // "" = no HTTP range API
 	HTTPPeers                 map[uint64]string         // node id -> advertised HTTP host:port
@@ -68,6 +69,7 @@ type Node struct {
 	applied     chan multiraft.Applied
 	grpc        *grpc.Server
 	txns        *transactionRuntime
+	traceLog    *transactions.TraceLog
 	metadataAPI *transactions.MetadataEndpoints
 
 	smu             sync.Mutex
@@ -76,8 +78,7 @@ type Node struct {
 	parents         map[uint64]uint64 // range -> the range it was split from
 	runCtx          context.Context
 	groupsWG        sync.WaitGroup
-	raftPeers       []raft.Peer
-	peerIDs         []uint64
+	replicas        map[uint64][]uint64 // range id -> replica node ids (guarded by smu after startup)
 	splitMu         sync.Mutex
 
 	reqSeq    atomic.Uint64
@@ -98,6 +99,9 @@ type applyResult struct {
 }
 
 func NewNode(cfg Config) (*Node, error) {
+	if err := validatePlacement(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.EnableTopologyFencing && !cfg.EnableTransactions {
 		return nil, fmt.Errorf("topology fencing requires transaction mode")
 	}
@@ -135,24 +139,16 @@ func NewNode(cfg Config) (*Node, error) {
 		appliedIndex:    make(map[uint64]uint64),
 		pendingChildren: make(map[uint64]*multiraft.PebbleStorage),
 		parents:         make(map[uint64]uint64),
+		replicas:        make(map[uint64][]uint64),
 		reqPrefix:       fmt.Sprintf("%d-%x", cfg.NodeID, nonce),
 	}
 	tr, err := transport.New(cfg.NodeID, cfg.Peers, n.manager)
+	n.traceLog = transactions.NewTraceLog(fmt.Sprintf("trace-%x", sha256.Sum256(nonce[:])), cfg.NodeID, 2048)
 	if err != nil {
 		return nil, err
 	}
 	n.transport = tr
 
-	peerIDs := make([]uint64, 0, len(cfg.Peers))
-	for id := range cfg.Peers {
-		peerIDs = append(peerIDs, id)
-	}
-	sort.Slice(peerIDs, func(i, j int) bool { return peerIDs[i] < peerIDs[j] })
-	raftPeers := make([]raft.Peer, len(peerIDs))
-	for i, id := range peerIDs {
-		raftPeers[i] = raft.Peer{ID: id}
-	}
-	n.raftPeers, n.peerIDs = raftPeers, peerIDs
 	pebbleSM := &pebbleStateMachine{byRange: map[uint64]*multiraft.PebbleStorage{}}
 	if cfg.DataDir != "" {
 		n.sm = pebbleSM
@@ -166,7 +162,20 @@ func NewNode(cfg Config) (*Node, error) {
 		if r.parentID != 0 {
 			n.parents[desc.ID] = r.parentID
 		}
-		peers := raftPeers
+		// Configured ranges use their static placement; a range made by a
+		// split keeps its parent's replicas.
+		peerIDs := configuredReplicaIDs(cfg, desc.ID)
+		if parent, ok := n.replicas[r.parentID]; ok && r.parentID != 0 {
+			peerIDs = parent
+		}
+		if !containsID(peerIDs, cfg.NodeID) {
+			if r.store != nil {
+				_ = r.store.Close()
+			}
+			continue
+		}
+		n.replicas[desc.ID] = peerIDs
+		peers := raftPeersOf(peerIDs)
 		var st *multiraft.PebbleStorage
 		if cfg.DataDir != "" {
 			st = r.store
@@ -306,7 +315,7 @@ func (n *Node) Serve(ctx context.Context) error {
 		go newLeaderReporter(n).run(ctx)
 		log.Printf("node %d reporting range leadership to configured metadata endpoints", n.cfg.NodeID)
 	}
-	log.Printf("node %d serving on %s with %d ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.manager.Groups()), n.cfg.Peers)
+	log.Printf("node %d serving on %s with %d hosted ranges, peers=%v", n.cfg.NodeID, n.cfg.ListenAddr, len(n.manager.Groups()), n.cfg.Peers)
 	return n.grpc.Serve(lis)
 }
 
@@ -499,4 +508,28 @@ func (m *MemoryStateMachine) Apply(_ uint64, _ uint64, cmd multiraft.Command) ([
 		return v, ok
 	}
 	return nil, false
+}
+
+func raftPeersOf(ids []uint64) []raft.Peer {
+	peers := make([]raft.Peer, len(ids))
+	for i, id := range ids {
+		peers[i] = raft.Peer{ID: id}
+	}
+	return peers
+}
+
+func containsID(ids []uint64, id uint64) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// rangeReplicas returns the replica node IDs of a range this node hosts.
+func (n *Node) rangeReplicas(id uint64) []uint64 {
+	n.smu.Lock()
+	defer n.smu.Unlock()
+	return append([]uint64(nil), n.replicas[id]...)
 }

@@ -169,12 +169,14 @@ func (n *Node) FinishSplit(parent *multiraft.Group, right multiraft.RangeDescrip
 	child := n.pendingChildren[right.ID]
 	delete(n.pendingChildren, right.ID)
 	n.parents[right.ID] = parent.Descriptor().ID
+	replicas := append([]uint64(nil), n.replicas[parent.Descriptor().ID]...)
+	n.replicas[right.ID] = replicas
 	n.smu.Unlock()
 	var storage *multiraft.PebbleStorage
 	if child != nil {
 		storage = child
 	}
-	g, err := n.newGroup(right, storage, n.raftPeers)
+	g, err := n.newGroup(right, storage, raftPeersOf(replicas))
 	if err != nil {
 		return err
 	}
@@ -517,8 +519,19 @@ func (n *Node) planRebalance() []leaderMove {
 		if maxN == 0 || counts[maxN]-counts[minN] <= 1 || len(led[maxN]) == 0 {
 			return moves
 		}
-		rid := led[maxN][len(led[maxN])-1]
-		led[maxN] = led[maxN][:len(led[maxN])-1]
+		// Move a range that the least busy node also replicates.
+		pick := -1
+		for i := len(led[maxN]) - 1; i >= 0; i-- {
+			if containsID(n.rangeReplicas(led[maxN][i]), minN) {
+				pick = i
+				break
+			}
+		}
+		if pick < 0 {
+			return moves
+		}
+		rid := led[maxN][pick]
+		led[maxN] = append(led[maxN][:pick], led[maxN][pick+1:]...)
 		counts[maxN]--
 		counts[minN]++
 		moves = append(moves, leaderMove{RangeID: rid, From: maxN, To: minN})
@@ -528,8 +541,8 @@ func (n *Node) planRebalance() []leaderMove {
 // transferLeader moves leadership of a range this node leads to target and
 // waits up to timeout for the new leader to take over.
 func (n *Node) transferLeader(ctx context.Context, g *multiraft.Group, target uint64, timeout time.Duration) error {
-	if _, ok := n.cfg.Peers[target]; !ok {
-		return fmt.Errorf("node %d is not a replica", target)
+	if !containsID(n.rangeReplicas(g.Descriptor().ID), target) {
+		return fmt.Errorf("node %d is not a replica of range %d", target, g.Descriptor().ID)
 	}
 	if g.LeaderID() == target {
 		return nil

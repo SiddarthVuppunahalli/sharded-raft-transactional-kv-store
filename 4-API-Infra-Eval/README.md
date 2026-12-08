@@ -2,6 +2,12 @@
 
 This part covers the gRPC APIs, the Docker Compose cluster, fault injection, and the evaluation suite. You don't need Go or protoc on your machine, only Docker.
 
+For the integrated transaction deployment and final submission checks, follow
+[the evaluation guide](../docs/evaluation.md). The evaluation runner now defaults
+to the three-KV/three-metadata transaction overlay. Base Compose alone leaves the
+transaction RPC disabled. The final workflow also needs host Python 3 and Bash;
+the packaged recovery suite runs directly from PowerShell with Python.
+
 | Checklist item | Status | Where |
 |---|---|---|
 | Typed gRPC/Protobuf APIs for client requests, inter-node Raft transport and transaction coordination | Done | [`proto/kv/v1/kv.proto`](../proto/kv/v1/kv.proto), generated code in [`api/kvpb`](../api/kvpb), Raft transport in [`transport/`](../transport), node server in [`server/`](../server), client library in [`client/`](../client) |
@@ -24,7 +30,7 @@ Run the full evaluation. Results go to `results/<timestamp>/`, including `summar
 ```bash
 eval/run_eval.sh               # full suite, ~15 min
 QUICK=1 eval/run_eval.sh       # ~8 min
-NODES=5 eval/run_eval.sh       # 5-node cluster
+KV_DEPLOYMENT=base NODES=5 SCENARIOS="baseline scaling failover partition delay linearizability" bash eval/run_eval.sh
 SCENARIOS="failover partition" eval/run_eval.sh
 ```
 

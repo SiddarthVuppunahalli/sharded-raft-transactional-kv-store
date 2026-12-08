@@ -21,7 +21,8 @@ def load(dirpath):
     runs = []
     for p in sorted(glob.glob(os.path.join(dirpath, "*.json")), key=os.path.getmtime):
         try:
-            r = json.load(open(p))
+            with open(p, encoding="utf-8") as stream:
+                r = json.load(stream)
         except Exception:
             continue
         if "label" in r:
@@ -29,7 +30,8 @@ def load(dirpath):
     failover = []
     fp = os.path.join(dirpath, "failover.csv")
     if os.path.exists(fp):
-        failover = list(csv.DictReader(open(fp)))
+        with open(fp, encoding="utf-8") as stream:
+            failover = list(csv.DictReader(stream))
     return runs, failover
 
 
@@ -99,10 +101,8 @@ def timeline_chart(r):
     x = lambda i: pl + (w - pl - 8) * i / max(n - 1, 1)
     y = lambda v: pt + (h - pt - pb) * (1 - v / vmax)
     out = [f'<svg viewBox="0 0 {w} {h}" class="chart" role="img">']
-    # Fault window: scenarios inject at D/3 and heal at 2D/3.
-    if any(k in r["label"] for k in ("failover", "partition")):
-        a, b = x(n / 3), x(2 * n / 3)
-        out.append(f'<rect x="{a:.1f}" y="{pt}" width="{b - a:.1f}" height="{h - pt - pb}" class="band"><title>fault injected</title></rect>')
+    # A scheduled sleep is not an observed fault timestamp. Do not fabricate a
+    # fault band from the benchmark duration or scenario label.
     for t in (0, 0.5, 1):
         v = vmax / 1.1 * t
         out.append(f'<line x1="{pl}" x2="{w - 8}" y1="{y(v):.1f}" y2="{y(v):.1f}" class="grid"/>'
@@ -116,7 +116,7 @@ def timeline_chart(r):
             out.append(f'<circle cx="{x(i):.1f}" cy="{h - pb - 3}" r="3" fill="var(--crit)"><title>{s["errors"]} errors at t={s["t"]}s</title></circle>')
     out.append(f'<text x="{pl}" y="{h - 4}" class="axis">0s</text><text x="{w - 8}" y="{h - 4}" class="axis" text-anchor="end">{n}s</text>')
     out.append("</svg>")
-    return (f'<figure><figcaption><b>{esc(r["label"])}</b> — successful ops/s; max gap '
+    return (f'<figure><figcaption><b>{esc(r["label"])}</b> - completed attempts/s; max completion gap '
             f'{r["max_unavailability_ms"]:.0f} ms</figcaption>{"".join(out)}</figure>')
 
 
@@ -132,12 +132,23 @@ def main(dirpath):
     corr = [r for r in runs if r["workload"] in ("linear", "bank")]
     parts = []
 
+    pp = os.path.join(dirpath, "provenance.json")
+    if os.path.exists(pp):
+        with open(pp, encoding="utf-8") as stream:
+            provenance = json.load(stream)
+        parts.append("<h2>Experiment identity</h2><p>Deployment: " + esc(provenance.get("deployment", "unknown")) +
+                     "; commit: <code>" + esc(provenance.get("commit", "unavailable")) + "</code>; working tree: " +
+                     ("modified" if provenance.get("working_tree") else "clean or unavailable") +
+                     ". Source hashes and settings are recorded in provenance.json.</p>")
+    parts.append("<p class='note'>Bank completions include aborted attempts and no-ops; they are not committed transfers. "
+                 "Completion gaps are not direct election-time measurements. Transaction history persists between scenarios.</p>")
+
     parts.append("<h2>Throughput by scenario</h2><p class='note'>Successful operations per second (16 workers unless noted).</p>")
     parts.append(hbar_chart([(r["label"], r["throughput_ops_per_sec"]) for r in kv], "ops/s"))
 
     local = [r for r in kv if not r["label"].startswith("delay-")]
     delayed = [r for r in kv if r["label"].startswith("delay-")]
-    parts.append("<h2>Latency by scenario</h2><p class='note'>Per-operation latency including client retries (Docker bridge network, no added delay).</p>")
+    parts.append("<h2>Latency by scenario</h2><p class='note'>Read latency when reads were sampled, otherwise write latency; includes client retries. Both are listed in the results table.</p>")
     parts.append(latency_chart(local))
     if delayed:
         parts.append("<h2>Latency under network profiles</h2><p class='note'>tc netem: lan = 2±1 ms, wan = 5/20/40 ms per node one-way, lossy = 10±5 ms with 2% loss. Each write needs a quorum round-trip, so latency tracks the second-fastest replica.</p>")
@@ -145,7 +156,7 @@ def main(dirpath):
 
     timelines = [timeline_chart(r) for r in runs if any(k in r["label"] for k in ("failover", "partition", "chaos"))]
     if timelines:
-        parts.append("<h2>Availability during faults</h2><p class='note'>Shaded band = fault active. Red dots = failed operations.</p>")
+        parts.append("<h2>Activity during fault scenarios</h2><p class='note'>Red dots show request errors. Fault times are not inferred from scenario names; use recorded fault evidence for timing.</p>")
         parts.append("<div class='grid2'>" + "".join(timelines) + "</div>")
 
     if failover:
@@ -169,11 +180,11 @@ def main(dirpath):
             parts.append(f"<tr><td>{esc(r['label'])}</td><td>{check}</td><td>{badge(r['correctness'])}</td><td>{esc(r.get('details', ''))}</td></tr>")
         parts.append("</table>")
 
-    parts.append("<h2>All results</h2><table><tr><th>Scenario</th><th>Workload</th><th>Workers</th><th>Ops/s</th><th>OK</th>"
-                 "<th>Errors</th><th>Read p50/p99 ms</th><th>Write p50/p99 ms</th><th>Max unavailability ms</th></tr>")
+    parts.append("<h2>All results</h2><table><tr><th>Scenario</th><th>Workload</th><th>Workers</th><th>Completed/s</th><th>Completed</th>"
+                 "<th>Errors</th><th>Read p50/p99 ms</th><th>Write p50/p99 ms</th><th>Max completion gap ms</th></tr>")
     for r in runs:
-        parts.append(f"<tr><td>{esc(r['label'])}</td><td>{r['workload']}</td><td>{r['concurrency']}</td>"
-                     f"<td>{r['throughput_ops_per_sec']:,.0f}</td><td>{r['ok']:,}</td><td>{r['errors']:,}</td>"
+        parts.append(f"<tr><td>{esc(r['label'])}</td><td>{esc(r['workload'])}</td><td>{r['concurrency']}</td>"
+                     f"<td>{r['throughput_ops_per_sec']:,.2f}</td><td>{r['ok']:,}</td><td>{r['errors']:,}</td>"
                      f"<td>{r['read']['p50_ms']:.2f} / {r['read']['p99_ms']:.2f}</td>"
                      f"<td>{r['write']['p50_ms']:.2f} / {r['write']['p99_ms']:.2f}</td>"
                      f"<td>{r['max_unavailability_ms']:.0f}</td></tr>")
@@ -199,7 +210,8 @@ table{{border-collapse:collapse;width:100%;font-size:13px}} th,td{{text-align:le
 {''.join(parts)}
 </body></html>"""
     out = os.path.join(dirpath, "report.html")
-    open(out, "w").write(page)
+    with open(out, "w", encoding="utf-8") as stream:
+        stream.write(page)
     print(out)
 
 
