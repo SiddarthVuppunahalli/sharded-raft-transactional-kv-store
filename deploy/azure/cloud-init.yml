@@ -1,0 +1,13 @@
+#cloud-config
+# Installs Docker Engine and the Compose plugin on each VM.
+package_update: true
+packages:
+  - ca-certificates
+  - curl
+  - iptables
+  - iproute2
+runcmd:
+  - curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+  - sh /tmp/get-docker.sh
+  - usermod -aG docker azureuser
+  - systemctl enable --now docker

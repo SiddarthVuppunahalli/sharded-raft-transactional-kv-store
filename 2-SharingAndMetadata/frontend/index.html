@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Sharing & Metadata</title>
     <link rel="stylesheet" href="styles.css?v=plain" />
   </head>
@@ -10,14 +11,22 @@
       <header class="page-header">
         <div>
           <p class="eyebrow">Sharing & Metadata</p>
-          <p class="subtitle">Inspect the key ranges, replicas, and known leaders.</p>
+          <p class="subtitle">Inspect metadata, read and write keys, and try the seven API operations.</p>
         </div>
-        <button id="refresh-button" type="button">Refresh</button>
+        <button id="refresh-button" type="button">Get ranges</button>
       </header>
 
       <p id="status" class="status" role="status">Loading metadata...</p>
 
-      <section>
+      <section class="panel">
+        <h2>Health and timestamps</h2>
+        <button id="health-button" type="button">Check health</button>
+        <button id="timestamp-button" type="button">Allocate timestamp</button>
+        <p id="timestamp-value">No timestamp allocated from this page yet.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Find a key's range</h2>
         <form id="lookup-form">
           <label for="key-input">Key</label>
           <div class="lookup-row">
@@ -25,7 +34,39 @@
             <button type="submit">Find range</button>
           </div>
         </form>
-        <pre id="lookup-result" class="result" hidden></pre>
+      </section>
+
+      <section class="panel">
+        <h2>Read and write a value</h2>
+        <form id="kv-form">
+          <label for="kv-key">Key</label>
+          <input id="kv-key" value="pranav-demo" required />
+          <label for="kv-value">Value (UTF-8 text)</label>
+          <textarea id="kv-value" rows="2" cols="30">Pranav is cool</textarea>
+          <p>
+            <button type="submit" name="operation" value="GET">Get value</button>
+            <button type="submit" name="operation" value="PUT">Put value</button>
+          </p>
+        </form>
+        <p id="kv-status">PUT replaces the value at this key. GET loads it into the value field.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Update metadata</h2>
+        <p>Send replace_ranges, set_leader, or set_replicas with the current expectedVersion.</p>
+        <p>This changes the routing map; it does not elect a leader or move stored data.</p>
+        <button id="command-example" type="button">Load current leader example</button>
+        <form id="command-form">
+          <label for="command-body">JSON command</label>
+          <textarea id="command-body" rows="7" cols="30" required></textarea>
+          <p><button type="submit">Apply metadata command</button></p>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="response-heading">
+        <h2 id="response-heading">Last API response</h2>
+        <p id="request-details">No request yet.</p>
+        <pre id="api-response" class="result" role="status" aria-live="polite"></pre>
       </section>
 
       <section class="panel" aria-labelledby="ranges-heading">

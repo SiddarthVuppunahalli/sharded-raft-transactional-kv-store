@@ -1,0 +1,106 @@
+# One Azure VM of the 3-VM deployment: a range node (kv), a metadata replica,
+# and on VM 1 the web UIs behind an HTTPS proxy (Caddy): the transaction
+# visualizer on port 443 and the metadata dashboard on port 8443.
+# Containers use host networking so the nodes talk over the VMs' private
+# network. Values come from the .env file that deploy/azure/azure.sh writes.
+name: kvstore
+
+services:
+  kv:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: kvstore:dev
+    container_name: kv
+    network_mode: host
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    environment:
+      KV_ID: ${NODE_ID}
+      KV_LISTEN: ":7000"
+      KV_PEERS: ${KV_PEERS}
+      KV_SPLITS: "m"
+      KV_DATA_DIR: /data
+      KV_HTTP_LISTEN: ":8081"
+      KV_HTTP_PEERS: ${KV_HTTP_PEERS}
+      KV_METADATA_URL: http://127.0.0.1:8080
+      KV_METADATA_URLS: ${METADATA_URLS}
+      KV_TRANSACTIONS: "true"
+      KV_TXN_RECOVERY: "true"
+      KV_TXN_TOPOLOGY_FENCING: "true"
+      KV_AUTO_REBALANCE: "true"
+      KV_AUTO_SPLIT_KEYS: ${AUTO_SPLIT_KEYS:-0}
+    volumes: [kv-data:/data]
+
+  metadata:
+    build:
+      context: ../..
+      dockerfile: 2-SharingAndMetadata/Dockerfile
+    image: kvstore-metadata:dev
+    container_name: metadata
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      METADATA_NODE_ID: ${NODE_ID}
+      METADATA_HTTP_ADDR: 0.0.0.0:8080
+      METADATA_RAFT_ADDR: 0.0.0.0:9090
+      METADATA_PEERS: ${METADATA_PEERS}
+      METADATA_HTTP_PEERS: ${METADATA_HTTP_PEERS}
+      RANGE_NODES: ${RANGE_NODES}
+    volumes: [metadata-data:/data]
+
+  ui:
+    image: kvstore-metadata:dev
+    profiles: [ui]
+    container_name: ui
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://127.0.0.1:8080
+      # Reachable only through the HTTPS proxy below.
+      FRONTEND_HOST: 127.0.0.1
+      FRONTEND_PORT: "3000"
+      TRUST_PROXY: "1"
+      RATE_LIMIT: "20"
+      RATE_BURST: "40"
+    volumes: [../../2-SharingAndMetadata/frontend:/frontend:ro]
+    command: ["python", "/frontend/dev_server.py"]
+    depends_on: [metadata]
+
+  # Siddarth's demo visualizer: the public web UI.
+  visualizer:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.visualizer
+    image: kvstore-visualizer:dev
+    profiles: [ui]
+    container_name: visualizer
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - --listen=127.0.0.1:8090
+      - --addrs=${KV_ADDRS}
+      - --metadata-urls=${METADATA_URLS}
+      - --node-http-urls=${KV_HTTP_URLS}
+      - --attempt-timeout=5s
+    depends_on: [kv, metadata]
+
+  proxy:
+    image: caddy:2
+    profiles: [ui]
+    container_name: proxy
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+      ADMIN_USER: ${ADMIN_USER}
+      ADMIN_HASH: ${ADMIN_HASH}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [ui, visualizer]
+
+volumes:
+  kv-data:
+  metadata-data:
+  caddy-data:

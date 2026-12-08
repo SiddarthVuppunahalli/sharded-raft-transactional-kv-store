@@ -1,0 +1,36 @@
+# Public entry point on VM 1: HTTPS with an automatic Let's Encrypt
+# certificate, HTTP redirected to HTTPS, security headers and a request size
+# limit on both sites.
+#   https://<site>        the transaction visualizer (demo UI)
+#   https://<site>:8443   the metadata dashboard and the admin API
+#                         (split / rebalance), which requires a password
+# The UIs themselves listen only on 127.0.0.1.
+(hardening) {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+	request_body {
+		max_size 1MB
+	}
+}
+
+{$SITE_ADDRESS} {
+	import hardening
+	reverse_proxy 127.0.0.1:8090
+}
+
+{$SITE_ADDRESS}:8443 {
+	import hardening
+	@admin path /api/admin/*
+	basic_auth @admin {
+		{$ADMIN_USER} {$ADMIN_HASH}
+	}
+	reverse_proxy 127.0.0.1:3000
+}

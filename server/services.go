@@ -22,7 +22,7 @@ type kvService struct {
 // an unknown outcome (it may still commit).
 func toStatus(err error) error {
 	switch {
-	case errors.Is(err, errNoLeader), errors.Is(err, raft.ErrStopped):
+	case errors.Is(err, errNoLeader), errors.Is(err, raft.ErrStopped), errors.Is(err, multiraft.ErrKeyMoved):
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		return status.Error(codes.DeadlineExceeded, "request timed out waiting for raft commit")
