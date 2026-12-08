@@ -44,7 +44,7 @@ def make_handler(backend: str, timeout: float = 8, limiter: RateLimiter | None =
             super().end_headers()
 
         def do_GET(self):
-            if self.path.startswith("/api/"):
+            if self.path == "/healthz" or self.path.startswith("/api/"):
                 self.proxy()
             else:
                 super().do_GET()
