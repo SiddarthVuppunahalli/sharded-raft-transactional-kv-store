@@ -1,6 +1,7 @@
 # One Azure VM of the 3-VM deployment: a range node (kv), a metadata replica,
 # and on VM 1 the web UIs behind an HTTPS proxy (Caddy): the transaction
-# visualizer on port 443 and the metadata dashboard on port 8443.
+# visualizer on port 443, the metadata dashboard on port 8443 and Grafana on
+# port 9443.
 # Containers use host networking so the nodes talk over the VMs' private
 # network. Values come from the .env file that deploy/azure/azure.sh writes.
 name: kvstore
@@ -85,6 +86,50 @@ services:
       - --attempt-timeout=5s
     depends_on: [kv, metadata]
 
+  # Monitoring (Siddarth's dashboard in deploy/monitoring): Prometheus scrapes
+  # /metrics on every KV node over the private network and on the visualizer;
+  # Grafana is published only through the HTTPS proxy, behind its own login.
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    profiles: [ui]
+    container_name: prometheus
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.listen-address=127.0.0.1:9091
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./.targets:/etc/prometheus/targets:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:11.6.0
+    profiles: [ui]
+    container_name: grafana
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3001"
+      GF_SERVER_ROOT_URL: https://${SITE_ADDRESS}:9443/
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-}  # set by azure.sh on VM 1
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/kvstore.json
+    volumes:
+      - ./grafana/datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ../monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ../monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus]
+
   proxy:
     image: caddy:2
     profiles: [ui]
@@ -98,9 +143,11 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
-    depends_on: [ui, visualizer]
+    depends_on: [ui, visualizer, grafana]
 
 volumes:
   kv-data:
   metadata-data:
   caddy-data:
+  prometheus-data:
+  grafana-data:

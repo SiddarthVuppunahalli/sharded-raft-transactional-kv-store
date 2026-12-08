@@ -1,15 +1,15 @@
 # Public entry point on VM 1: HTTPS with an automatic Let's Encrypt
 # certificate, HTTP redirected to HTTPS, security headers and a request size
-# limit on both sites.
+# limit on every site.
 #   https://<site>        the transaction visualizer (demo UI)
 #   https://<site>:8443   the metadata dashboard and the admin API
 #                         (split / rebalance), which requires a password
-# The UIs themselves listen only on 127.0.0.1.
-(hardening) {
+#   https://<site>:9443   Grafana (monitoring), behind Grafana's own login
+# The UIs, Prometheus and Grafana themselves listen only on 127.0.0.1.
+(base) {
 	encode gzip
 	header {
 		Strict-Transport-Security "max-age=31536000"
-		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "no-referrer"
@@ -21,8 +21,15 @@
 	}
 }
 
+(hardening) {
+	import base
+	header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+}
+
 {$SITE_ADDRESS} {
 	import hardening
+	# Metrics are for Prometheus on the private side only.
+	respond /metrics 404
 	reverse_proxy 127.0.0.1:8090
 }
 
@@ -33,4 +40,10 @@
 		{$ADMIN_USER} {$ADMIN_HASH}
 	}
 	reverse_proxy 127.0.0.1:3000
+}
+
+# Grafana sets its own content policy (its UI needs inline scripts).
+{$SITE_ADDRESS}:9443 {
+	import base
+	reverse_proxy 127.0.0.1:3001
 }
