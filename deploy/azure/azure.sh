@@ -6,7 +6,9 @@
 #   deploy/azure/azure.sh up           create the VMs and network, then deploy
 #   deploy/azure/azure.sh deploy       ship the committed code (HEAD) to the VMs and restart
 #   deploy/azure/azure.sh status       containers, ranges and leaders
-#   deploy/azure/azure.sh url          the web UI address (HTTPS)
+#   deploy/azure/azure.sh url          the web UI addresses (visualizer, metadata dashboard)
+#   deploy/azure/azure.sh split KEY    split the range that owns KEY at KEY (admin login)
+#   deploy/azure/azure.sh rebalance    spread range leaders evenly across nodes (admin login)
 #   deploy/azure/azure.sh allow_ssh    allow SSH from your current IP (after switching networks)
 #   deploy/azure/azure.sh admin        the login for the UI's admin controls (split / rebalance)
 #   deploy/azure/azure.sh bench [kv|bank|linear] [seconds]
@@ -137,6 +139,9 @@ ensure_web() {
   az network nsg rule show -g "$RG" --nsg-name kv-nsg -n https -o none 2>/dev/null \
     || az network nsg rule create -g "$RG" --nsg-name kv-nsg -n https --priority 120 \
       --source-address-prefixes "$UI_CIDR" --destination-port-ranges 443 --access Allow --protocol Tcp -o none
+  az network nsg rule show -g "$RG" --nsg-name kv-nsg -n dashboard -o none 2>/dev/null \
+    || az network nsg rule create -g "$RG" --nsg-name kv-nsg -n dashboard --priority 130 \
+      --source-address-prefixes "$UI_CIDR" --destination-port-ranges 8443 --access Allow --protocol Tcp -o none
   az network public-ip update -g "$RG" -n kv1PublicIP --dns-name "$(cat "$SITE")" -o none
   cmd_allow_ssh
 }
@@ -160,12 +165,13 @@ ensure_admin() {
 }
 
 env_file() {
-  local n=$1 kv="" khttp="" mraft="" mhttp="" murls="" rnodes=""
+  local n=$1 kv="" khttp="" mraft="" mhttp="" murls="" rnodes="" kaddrs="" kurls=""
   for i in "${NODES[@]}"; do
     local ip; ip=$(private_ip "$i")
     kv+="${kv:+,}$i=$ip:7000"; khttp+="${khttp:+,}$i=$ip:8081"
     mraft+="${mraft:+,}$i=$ip:9090"; mhttp+="${mhttp:+,}$i=$ip:8080"
     murls+="${murls:+,}http://$ip:8080"; rnodes+="${rnodes:+,}$i=$ip:8081"
+    kaddrs+="${kaddrs:+,}$ip:7000"; kurls+="${kurls:+,}http://$ip:8081"
   done
   cat <<EOF
 NODE_ID=$n
@@ -176,6 +182,8 @@ METADATA_PEERS=$mraft
 METADATA_HTTP_PEERS=$mhttp
 RANGE_NODES=$rnodes
 AUTO_SPLIT_KEYS=$AUTO_SPLIT_KEYS
+KV_ADDRS=$kaddrs
+KV_HTTP_URLS=$kurls
 EOF
   if [ "$n" = 1 ]; then
     # Single quotes keep Compose from expanding the $ signs in the hash.
@@ -219,7 +227,8 @@ cmd_deploy() {
   for p in "${pids[@]}"; do wait "$p"; done
   cmd_register
   cmd_status
-  log "web UI: $(cmd_url)   (admin login: $0 admin)"
+  cmd_url
+  log "admin login for split / rebalance: $0 admin"
 }
 
 cmd_register() {
@@ -249,7 +258,24 @@ PY
 )"
 }
 
-cmd_url() { if [ -s "$SITE" ]; then echo "https://$(site_address)"; else echo "http://$(public_ip 1)"; fi; }
+cmd_url() {
+  if [ -s "$SITE" ]; then
+    echo "visualizer:         https://$(site_address)"
+    echo "metadata dashboard: https://$(site_address):8443"
+  else
+    echo "http://$(public_ip 1)"
+  fi
+}
+
+admin_post() {
+  [ -s "$ADMIN" ] || die "no admin login yet; run: $0 deploy"
+  curl -fsS -u "$(head -1 "$ADMIN")" -H "Content-Type: application/json" -d "$2" \
+    "https://$(site_address):8443/api/admin/$1"
+  echo
+}
+
+cmd_split() { [ -n "${1:-}" ] || die "usage: $0 split KEY"; admin_post split "{\"key\": \"$1\"}"; sleep 2; cmd_status; }
+cmd_rebalance() { admin_post rebalance '{}'; sleep 2; cmd_status; }
 
 cmd_admin() {
   [ -s "$ADMIN" ] || die "no admin login yet; run: $0 deploy"
@@ -308,7 +334,7 @@ cmd_down() {
 }
 
 case "${1:-}" in
-  login | up | deploy | register | status | url | admin | allow_ssh | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
+  login | up | deploy | register | status | url | admin | allow_ssh | split | rebalance | bench | crash | restart | isolate | delay | heal | chaos | ssh | down)
     c=$1; shift; "cmd_$c" "$@" ;;
-  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

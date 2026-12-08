@@ -1,7 +1,8 @@
 # One Azure VM of the 3-VM deployment: a range node (kv), a metadata replica,
-# and on VM 1 the web UI behind an HTTPS proxy (Caddy). Containers use host
-# networking so the nodes talk over the VMs' private network. Values come
-# from the .env file that deploy/azure/azure.sh writes on each VM.
+# and on VM 1 the web UIs behind an HTTPS proxy (Caddy): the transaction
+# visualizer on port 443 and the metadata dashboard on port 8443.
+# Containers use host networking so the nodes talk over the VMs' private
+# network. Values come from the .env file that deploy/azure/azure.sh writes.
 name: kvstore
 
 services:
@@ -66,6 +67,24 @@ services:
     command: ["python", "/frontend/dev_server.py"]
     depends_on: [metadata]
 
+  # Siddarth's demo visualizer: the public web UI.
+  visualizer:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.visualizer
+    image: kvstore-visualizer:dev
+    profiles: [ui]
+    container_name: visualizer
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - --listen=127.0.0.1:8090
+      - --addrs=${KV_ADDRS}
+      - --metadata-urls=${METADATA_URLS}
+      - --node-http-urls=${KV_HTTP_URLS}
+      - --attempt-timeout=5s
+    depends_on: [kv, metadata]
+
   proxy:
     image: caddy:2
     profiles: [ui]
@@ -79,7 +98,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
-    depends_on: [ui]
+    depends_on: [ui, visualizer]
 
 volumes:
   kv-data:
