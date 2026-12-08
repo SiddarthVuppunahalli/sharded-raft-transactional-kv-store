@@ -1,0 +1,12 @@
+# Prometheus runs on VM 1's host network, so Grafana reaches it on loopback.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: kv-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9091
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 5s

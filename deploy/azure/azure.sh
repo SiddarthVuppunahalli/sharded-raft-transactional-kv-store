@@ -10,7 +10,7 @@
 #   deploy/azure/azure.sh split KEY    split the range that owns KEY at KEY (admin login)
 #   deploy/azure/azure.sh rebalance    spread range leaders evenly across nodes (admin login)
 #   deploy/azure/azure.sh allow_ssh    allow SSH from your current IP (after switching networks)
-#   deploy/azure/azure.sh admin        the login for the UI's admin controls (split / rebalance)
+#   deploy/azure/azure.sh admin        the logins for the UI's admin controls and Grafana
 #   deploy/azure/azure.sh bench [kv|bank|linear] [seconds]
 #   deploy/azure/azure.sh crash N | restart N | isolate N | delay N 100ms | heal [N]
 #   deploy/azure/azure.sh chaos [seconds]
@@ -34,6 +34,7 @@ HERE="$ROOT/deploy/azure"
 STATE="$HERE/.state"
 SITE="$HERE/.site"     # the UI's DNS label
 ADMIN="$HERE/.admin"   # admin login: line 1 user:password, line 2 bcrypt hash
+GRAFANA="$HERE/.grafana"  # Grafana admin password
 RG="${RG:-kvstore-rg}"
 # Defaults fit Azure for Students: its allowed regions include centralus and
 # its quota covers the ARM64 Bpsv2 family (the images build natively on ARM).
@@ -142,6 +143,9 @@ ensure_web() {
   az network nsg rule show -g "$RG" --nsg-name kv-nsg -n dashboard -o none 2>/dev/null \
     || az network nsg rule create -g "$RG" --nsg-name kv-nsg -n dashboard --priority 130 \
       --source-address-prefixes "$UI_CIDR" --destination-port-ranges 8443 --access Allow --protocol Tcp -o none
+  az network nsg rule show -g "$RG" --nsg-name kv-nsg -n grafana -o none 2>/dev/null \
+    || az network nsg rule create -g "$RG" --nsg-name kv-nsg -n grafana --priority 140 \
+      --source-address-prefixes "$UI_CIDR" --destination-port-ranges 9443 --access Allow --protocol Tcp -o none
   az network public-ip update -g "$RG" -n kv1PublicIP --dns-name "$(cat "$SITE")" -o none
   cmd_allow_ssh
 }
@@ -162,6 +166,24 @@ ensure_admin() {
   hash="$(docker run --rm caddy:2 caddy hash-password --plaintext "$pw" | tr -d '\r')"
   case "$hash" in \$2*) ;; *) die "could not hash the admin password (is Docker running?)" ;; esac
   (umask 077; printf 'admin:%s\n%s\n' "$pw" "$hash" >"$ADMIN")
+}
+
+ensure_grafana() {
+  [ -s "$GRAFANA" ] && return 0
+  (umask 077; openssl rand -base64 24 | tr -d '/+=' | cut -c1-20 >"$GRAFANA")
+}
+
+# Prometheus scrape targets: every KV node's HTTP port over the private
+# network, and the visualizer on VM 1's loopback.
+prometheus_targets() {
+  on 1 'mkdir -p ~/kvstore/deploy/azure/.targets'
+  local nodes="" i
+  for i in "${NODES[@]}"; do
+    nodes+="${nodes:+,}{\"targets\": [\"$(private_ip "$i"):8081\"], \"labels\": {\"node\": \"kv$i\"}}"
+  done
+  echo "[$nodes]" | on 1 'cat > ~/kvstore/deploy/azure/.targets/kvnodes.json'
+  echo '[{"targets": ["127.0.0.1:8090"], "labels": {"node": "visualizer"}}]' \
+    | on 1 'cat > ~/kvstore/deploy/azure/.targets/visualizer.json'
 }
 
 env_file() {
@@ -190,6 +212,7 @@ EOF
     echo "SITE_ADDRESS=$(site_address)"
     echo "ADMIN_USER=$(head -1 "$ADMIN" | cut -d: -f1)"
     echo "ADMIN_HASH='$(sed -n 2p "$ADMIN")'"
+    echo "GRAFANA_ADMIN_PASSWORD='$(cat "$GRAFANA")'"
   fi
 }
 
@@ -203,12 +226,13 @@ deploy_one() {
     git -C "$ROOT" archive --format=tar HEAD deploy/azure 2-SharingAndMetadata/Dockerfile | on "$n" 'tar -x -C ~/kvstore'
   fi
   env_file "$n" | on "$n" 'cat > ~/kvstore/deploy/azure/.env'
+  [ "$n" = 1 ] && prometheus_targets
   local profile="" recreate="" compose
   [ "$n" = 1 ] && profile="--profile ui"
   compose="sudo docker compose -p $PROJECT $profile --env-file .env -f node-compose.yml"
   # The UI and proxy bind-mount files from ~/kvstore, which was just replaced;
   # recreate them so they see the new files, not the deleted directory.
-  [ "$n" = 1 ] && recreate="&& $compose up -d --force-recreate ui proxy"
+  [ "$n" = 1 ] && recreate="&& $compose up -d --force-recreate ui prometheus grafana proxy"
   on "$n" "cd ~/kvstore/deploy/azure && (sudo docker compose -p $OTHER down --remove-orphans >/dev/null 2>&1 || true) && $compose up -d --build $recreate" >"$HERE/.deploy-$n.log" 2>&1 \
     || { tail -20 "$HERE/.deploy-$n.log"; die "deploy on kv$n failed (log: $HERE/.deploy-$n.log)"; }
   echo "kv$n deployed"
@@ -218,6 +242,7 @@ cmd_deploy() {
   [ "$REF" != HEAD ] || [ -z "$(git -C "$ROOT" status --porcelain -- . ':!deploy/azure/.state' ':!deploy/azure/.known_hosts')" ] \
     || echo "note: uncommitted changes are not deployed; deploying commit $(git -C "$ROOT" rev-parse --short HEAD)"
   ensure_admin
+  ensure_grafana
   ensure_web
   log "public entry point: https://$(site_address)"
   log "deploying $REF ($(git -C "$ROOT" rev-parse --short "$REF")) as project $PROJECT"
@@ -262,6 +287,7 @@ cmd_url() {
   if [ -s "$SITE" ]; then
     echo "visualizer:         https://$(site_address)"
     echo "metadata dashboard: https://$(site_address):8443"
+    echo "grafana:            https://$(site_address):9443"
   else
     echo "http://$(public_ip 1)"
   fi
@@ -281,6 +307,7 @@ cmd_admin() {
   [ -s "$ADMIN" ] || die "no admin login yet; run: $0 deploy"
   echo "user: $(head -1 "$ADMIN" | cut -d: -f1)"
   echo "password: $(head -1 "$ADMIN" | cut -d: -f2-)"
+  if [ -s "$GRAFANA" ]; then echo "grafana (https://$(site_address):9443): admin / $(cat "$GRAFANA")"; fi
 }
 
 cmd_bench() {

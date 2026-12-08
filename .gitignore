@@ -26,3 +26,4 @@ deploy/azure/.env
 deploy/azure/.deploy-*.log
 deploy/azure/.admin
 deploy/azure/.site
+deploy/azure/.grafana
