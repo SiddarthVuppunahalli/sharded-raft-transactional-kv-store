@@ -106,6 +106,7 @@ func (n *Node) HTTPHandler() http.Handler {
 	mux.HandleFunc("/_range/execute", n.handleExecute)
 	mux.HandleFunc("/_range/stats", n.handleStats)
 	mux.HandleFunc("/_range/metadata", n.handleMetadata)
+	n.registerAdminRoutes(mux)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 	return mux
 }
@@ -189,6 +190,8 @@ func (n *Node) handleExecute(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, transactions.ErrConflict), status.Code(err) == codes.Aborted, status.Code(err) == codes.FailedPrecondition:
 			writeJSON(w, http.StatusConflict, errorResponse{Error: "transaction_aborted", Detail: err.Error(), RangeID: req.RangeID})
+		case errors.Is(err, multiraft.ErrKeyMoved):
+			writeJSON(w, http.StatusConflict, errorResponse{Error: "stale_metadata", Detail: "key moved to a new range by a split", RangeID: req.RangeID})
 		case errors.Is(err, errNoLeader):
 			writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "no_leader", Detail: err.Error(), RangeID: req.RangeID})
 		case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded:

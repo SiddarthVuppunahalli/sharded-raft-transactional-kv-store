@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,6 +57,8 @@ type Config struct {
 	EnableTransactionRecovery bool                      // opt-in metadata-owned leases; requires lease API support
 	EnableTopologyFencing     bool                      // opt-in immutable metadata/local range bindings
 	MetadataHTTPClient        *http.Client              // optional transport injection/custom timeout
+	AutoSplitKeys             int                       // >0: leaders split ranges holding more live keys than this
+	AutoRebalance             bool                      // spread range leadership evenly across nodes
 }
 
 type Node struct {
@@ -71,8 +72,14 @@ type Node struct {
 	traceLog    *transactions.TraceLog
 	metadataAPI *transactions.MetadataEndpoints
 
-	storages []*multiraft.PebbleStorage
-	groupsWG sync.WaitGroup
+	smu             sync.Mutex
+	storages        []*multiraft.PebbleStorage
+	pendingChildren map[uint64]*multiraft.PebbleStorage
+	parents         map[uint64]uint64 // range -> the range it was split from
+	runCtx          context.Context
+	groupsWG        sync.WaitGroup
+	replicas        map[uint64][]uint64 // range id -> replica node ids (guarded by smu after startup)
+	splitMu         sync.Mutex
 
 	reqSeq    atomic.Uint64
 	reqPrefix string
@@ -123,14 +130,17 @@ func NewNode(cfg Config) (*Node, error) {
 		cfg.StateMachine = NewMemoryStateMachine()
 	}
 	n := &Node{
-		cfg:          cfg,
-		metadataAPI:  metadataAPI,
-		manager:      multiraft.NewManager(),
-		sm:           cfg.StateMachine,
-		applied:      make(chan multiraft.Applied, 1024),
-		pending:      make(map[string]chan applyResult),
-		appliedIndex: make(map[uint64]uint64),
-		reqPrefix:    fmt.Sprintf("%d-%x", cfg.NodeID, nonce),
+		cfg:             cfg,
+		metadataAPI:     metadataAPI,
+		manager:         multiraft.NewManager(),
+		sm:              cfg.StateMachine,
+		applied:         make(chan multiraft.Applied, 1024),
+		pending:         make(map[string]chan applyResult),
+		appliedIndex:    make(map[uint64]uint64),
+		pendingChildren: make(map[uint64]*multiraft.PebbleStorage),
+		parents:         make(map[uint64]uint64),
+		replicas:        make(map[uint64][]uint64),
+		reqPrefix:       fmt.Sprintf("%d-%x", cfg.NodeID, nonce),
 	}
 	tr, err := transport.New(cfg.NodeID, cfg.Peers, n.manager)
 	n.traceLog = transactions.NewTraceLog(fmt.Sprintf("trace-%x", sha256.Sum256(nonce[:])), cfg.NodeID, 2048)
@@ -143,71 +153,83 @@ func NewNode(cfg Config) (*Node, error) {
 	if cfg.DataDir != "" {
 		n.sm = pebbleSM
 	}
-	for _, desc := range cfg.Ranges {
-		peerIDs := configuredReplicaIDs(cfg, desc.ID)
-		hosted := false
-		raftPeers := make([]raft.Peer, len(peerIDs))
-		for i, id := range peerIDs {
-			raftPeers[i] = raft.Peer{ID: id}
-			if id == cfg.NodeID {
-				hosted = true
-			}
+	ranges, err := n.discoverRanges()
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range ranges {
+		desc := r.desc
+		if r.parentID != 0 {
+			n.parents[desc.ID] = r.parentID
 		}
-		if !hosted {
+		// Configured ranges use their static placement; a range made by a
+		// split keeps its parent's replicas.
+		peerIDs := configuredReplicaIDs(cfg, desc.ID)
+		if parent, ok := n.replicas[r.parentID]; ok && r.parentID != 0 {
+			peerIDs = parent
+		}
+		if !containsID(peerIDs, cfg.NodeID) {
+			if r.store != nil {
+				_ = r.store.Close()
+			}
 			continue
 		}
-		gc := multiraft.GroupConfig{
-			Descriptor: desc,
-			NodeID:     cfg.NodeID,
-			Peers:      raftPeers,
-			Transport:  tr.ForRange(desc.ID),
-			Applied:    n.applied,
-		}
+		n.replicas[desc.ID] = peerIDs
+		peers := raftPeersOf(peerIDs)
+		var st *multiraft.PebbleStorage
 		if cfg.DataDir != "" {
-			dir := filepath.Join(cfg.DataDir, fmt.Sprintf("range-%d", desc.ID))
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				n.closeStorages()
-				return nil, err
-			}
-			st, err := multiraft.OpenPebbleStorage(dir)
-			if err != nil {
-				n.closeStorages()
-				return nil, err
-			}
-			n.storages = append(n.storages, st)
-			if cfg.EnableTransactions {
-				expected := transactions.MetadataRange{ID: desc.ID, StartKey: desc.StartKey, EndKey: desc.EndKey, ReplicaIDs: peerIDs}.Binding()
-				if err := st.CheckRangeIdentity(expected); err != nil {
-					n.manager.Stop()
+			st = r.store
+			if st == nil {
+				dir := n.rangeDir(desc.ID)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					closeRangeStores(ranges[i:])
 					n.closeStorages()
 					return nil, err
 				}
-				legacy, err := st.HasLegacyValues()
-				if err != nil || legacy {
-					n.manager.Stop()
+				if st, err = multiraft.OpenPebbleStorage(dir); err != nil {
+					closeRangeStores(ranges[i:])
 					n.closeStorages()
-					return nil, fmt.Errorf("range %d cannot enable transactions over unversioned data (legacy=%v): %v", desc.ID, legacy, err)
+					return nil, err
 				}
 			}
-			pebbleSM.byRange[desc.ID] = st
-			gc.Storage = st
-			restart, err := st.HasState()
-			if err != nil {
+			fail := func(err error) (*Node, error) {
+				_ = st.Close()
+				closeRangeStores(ranges[i+1:])
+				n.manager.Stop()
 				n.closeStorages()
 				return nil, err
 			}
+			if _, _, ok, err := st.LoadDescriptor(); err != nil {
+				return fail(err)
+			} else if !ok {
+				if err := st.SaveDescriptor(desc, 0); err != nil {
+					return fail(err)
+				}
+			}
+			if cfg.EnableTransactions {
+				expected := transactions.MetadataRange{ID: desc.ID, StartKey: desc.StartKey, EndKey: desc.EndKey, ReplicaIDs: peerIDs}.Binding()
+				if err := st.CheckRangeIdentity(expected); err != nil {
+					return fail(err)
+				}
+				legacy, err := st.HasLegacyValues()
+				if err != nil || legacy {
+					return fail(fmt.Errorf("range %d cannot enable transactions over unversioned data (legacy=%v): %v", desc.ID, legacy, err))
+				}
+			}
+			restart, err := st.HasState()
+			if err != nil {
+				return fail(err)
+			}
 			if restart {
 				// Recover log, hard state and membership from Pebble.
-				gc.Peers = nil
-				log.Printf("range %d: recovering from %s", desc.ID, dir)
+				peers = nil
+				log.Printf("range %d [%q, %q): recovering from %s", desc.ID, desc.StartKey, desc.EndKey, n.rangeDir(desc.ID))
 			}
 		}
-		g, err := multiraft.NewGroup(gc)
-		if err != nil {
+		if _, err := n.newGroup(desc, st, peers); err != nil {
+			closeRangeStores(ranges[i+1:])
+			n.manager.Stop()
 			n.closeStorages()
-			return nil, err
-		}
-		if err := n.manager.Add(g); err != nil {
 			return nil, err
 		}
 	}
@@ -234,6 +256,9 @@ func (n *Node) Serve(ctx context.Context) error {
 		kvpb.RegisterTxnParticipantServer(n.grpc, n.cfg.Participant)
 	}
 
+	n.smu.Lock()
+	n.runCtx = ctx
+	n.smu.Unlock()
 	n.transport.Start(ctx)
 	if n.txns != nil {
 		n.groupsWG.Add(1)
@@ -277,6 +302,14 @@ func (n *Node) Serve(ctx context.Context) error {
 			_ = hs.Close()
 		}()
 		log.Printf("node %d HTTP range API on %s", n.cfg.NodeID, n.cfg.HTTPListenAddr)
+	}
+	if n.cfg.AutoSplitKeys > 0 {
+		go n.autoSplitLoop(ctx, n.cfg.AutoSplitKeys)
+		log.Printf("node %d auto-splits ranges above %d keys", n.cfg.NodeID, n.cfg.AutoSplitKeys)
+	}
+	if n.cfg.AutoRebalance {
+		go n.autoRebalanceLoop(ctx, 5*time.Second)
+		log.Printf("node %d auto-rebalances range leadership", n.cfg.NodeID)
 	}
 	if n.metadataAPI != nil {
 		go newLeaderReporter(n).run(ctx)
@@ -370,10 +403,16 @@ func (n *Node) closeStorages() {
 		p.closed = true
 		p.mu.Unlock()
 	}
+	n.smu.Lock()
+	defer n.smu.Unlock()
 	for _, st := range n.storages {
 		_ = st.Close()
 	}
 	n.storages = nil
+	for id, st := range n.pendingChildren {
+		_ = st.Close()
+		delete(n.pendingChildren, id)
+	}
 }
 
 func (n *Node) appliedIndexOf(rangeID uint64) uint64 {
@@ -389,6 +428,21 @@ type pebbleStateMachine struct {
 	mu      sync.RWMutex
 	closed  bool
 	byRange map[uint64]*multiraft.PebbleStorage
+}
+
+func (p *pebbleStateMachine) add(id uint64, st *multiraft.PebbleStorage) {
+	p.mu.Lock()
+	p.byRange[id] = st
+	p.mu.Unlock()
+}
+
+func (p *pebbleStateMachine) store(id uint64) *multiraft.PebbleStorage {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.closed {
+		return nil
+	}
+	return p.byRange[id]
 }
 
 func (p *pebbleStateMachine) Apply(rangeID, _ uint64, cmd multiraft.Command) ([]byte, bool) {
@@ -454,4 +508,28 @@ func (m *MemoryStateMachine) Apply(_ uint64, _ uint64, cmd multiraft.Command) ([
 		return v, ok
 	}
 	return nil, false
+}
+
+func raftPeersOf(ids []uint64) []raft.Peer {
+	peers := make([]raft.Peer, len(ids))
+	for i, id := range ids {
+		peers[i] = raft.Peer{ID: id}
+	}
+	return peers
+}
+
+func containsID(ids []uint64, id uint64) bool {
+	for _, x := range ids {
+		if x == id {
+			return true
+		}
+	}
+	return false
+}
+
+// rangeReplicas returns the replica node IDs of a range this node hosts.
+func (n *Node) rangeReplicas(id uint64) []uint64 {
+	n.smu.Lock()
+	defer n.smu.Unlock()
+	return append([]uint64(nil), n.replicas[id]...)
 }

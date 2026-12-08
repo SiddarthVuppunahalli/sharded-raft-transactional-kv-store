@@ -77,5 +77,28 @@ class TopologyTests(unittest.TestCase):
         # A disjoint range without retained transaction history can change.
         self.assertIsNone(self.apply('set_replicas',expectedVersion=1,rangeId=2,replicaIds=[2,3],leaderId=2))
 
+    def test_split_allowed_once_history_is_complete(self):
+        self.begin()
+        self.apply('txn_decide',txnId='bound',status='COMMITTED')
+        self.apply('txn_ack',txnId='bound',rangeId=1)
+        split=[dict(self.ranges[0],endKey='g'),dict(self.ranges[0],id=3,startKey='g')]
+        self.apply('txn_ack',txnId='bound',rangeId=2)
+        self.assertIsNone(self.apply('replace_ranges',expectedVersion=1,removeRangeIds=[1],ranges=split))
+        ids=[r['id'] for r in self.store.snapshot()['ranges']]
+        self.assertEqual(ids,[1,3,2])
+        # Moving the start of a pinned range, or changing replicas, stays fenced.
+        moved=[dict(self.ranges[0],endKey='c'),dict(id=3,startKey='c',endKey='m',replicaIds=[1,2,3],leaderId=1)]
+        self.assertIn('topology conflict',self.apply('replace_ranges',expectedVersion=2,removeRangeIds=[1,3],ranges=moved))
+        self.assertIn('topology conflict',self.apply('set_replicas',expectedVersion=2,rangeId=1,replicaIds=[1,2],leaderId=1))
+
+    def test_split_rejected_while_transaction_is_open(self):
+        self.begin()
+        split=[dict(self.ranges[0],endKey='g'),dict(self.ranges[0],id=3,startKey='g')]
+        self.assertIn('topology conflict',self.apply('replace_ranges',expectedVersion=1,removeRangeIds=[1],ranges=split))
+        self.apply('txn_decide',txnId='bound',status='ABORTED')
+        self.assertIn('topology conflict',self.apply('replace_ranges',expectedVersion=1,removeRangeIds=[1],ranges=split))
+        for rid in [1,2]:self.apply('txn_ack',txnId='bound',rangeId=rid)
+        self.assertIsNone(self.apply('replace_ranges',expectedVersion=1,removeRangeIds=[1],ranges=split))
+
 
 if __name__=='__main__':unittest.main()
