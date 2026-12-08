@@ -8,6 +8,7 @@ import (
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/client"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 )
 
 // waitRange waits until every node hosts rangeID with an elected leader.
@@ -109,6 +110,21 @@ func TestSplitPebbleRangeSurvivesRestart(t *testing.T) {
 		g, _ := n.manager.Group(1)
 		if d := g.Descriptor(); d.EndKey != "grape" {
 			t.Fatalf("node %d: range 1 = %+v after split", id, d)
+		}
+	}
+
+	// Transaction routing accepts the split ranges as they are now, even
+	// though neither matches the startup configuration.
+	for id, n := range nodes {
+		for _, d := range []multiraft.RangeDescriptor{left, right} {
+			b := transactions.RangeBinding{ID: d.ID, StartKey: d.StartKey, EndKey: d.EndKey, ReplicaIDs: []uint64{1, 2, 3}}
+			if err := n.validateRoutedBinding(b); err != nil {
+				t.Fatalf("node %d: routed binding of split range %d: %v", id, d.ID, err)
+			}
+		}
+		stale := transactions.RangeBinding{ID: 1, StartKey: "", EndKey: "m", ReplicaIDs: []uint64{1, 2, 3}}
+		if n.validateRoutedBinding(stale) == nil {
+			t.Fatalf("node %d accepted range 1's pre-split boundaries", id)
 		}
 	}
 
