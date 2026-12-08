@@ -50,6 +50,12 @@ func validatePlacement(cfg Config) error {
 // the immutable deployment descriptor here; each serving participant separately
 // checks its actual Raft voters and persisted identity before prepare/finish.
 func (n *Node) validateRoutedBinding(b transactions.RangeBinding) error {
+	// A range this node hosts is checked against its live Raft group and
+	// persisted identity, which stay correct after online splits (a split
+	// shrinks its parent and creates ranges absent from the startup config).
+	if _, hosted := n.manager.Group(b.ID); hosted {
+		return n.validateLocalBinding(b)
+	}
 	for _, d := range n.cfg.Ranges {
 		if d.ID != b.ID {
 			continue
@@ -57,9 +63,6 @@ func (n *Node) validateRoutedBinding(b transactions.RangeBinding) error {
 		expected := transactions.RangeBinding{ID: d.ID, StartKey: d.StartKey, EndKey: d.EndKey, ReplicaIDs: configuredReplicaIDs(n.cfg, d.ID)}
 		if !transactions.SameRangeBindings([]transactions.RangeBinding{expected}, []transactions.RangeBinding{b}) {
 			return fmt.Errorf("range %d metadata differs from configured deployment", b.ID)
-		}
-		if _, hosted := n.manager.Group(b.ID); hosted {
-			return n.validateLocalBinding(b)
 		}
 		return nil
 	}
