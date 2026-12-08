@@ -74,3 +74,24 @@ func TestTransactionAbortAndUnknownAreDistinct(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The visualizer's live trace is a server-sent event stream; the metrics
+// wrapper must not hide http.Flusher from it.
+func TestHTTPKeepsStreamingFlusher(t *testing.T) {
+	m := New()
+	flushed := false
+	h := m.HTTP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("wrapped writer does not implement http.Flusher")
+		}
+		_, _ = w.Write([]byte("data: x\n\n"))
+		f.Flush()
+		flushed = true
+	}), "/api/trace")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/trace", nil))
+	if !flushed || !rec.Flushed {
+		t.Fatal("stream was not flushed to the client")
+	}
+}
