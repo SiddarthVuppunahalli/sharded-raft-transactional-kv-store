@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/observability"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -91,7 +92,12 @@ type rangeMetadata struct {
 
 // HTTPHandler returns the HTTP range API for this node.
 func (n *Node) HTTPHandler() http.Handler {
+	metrics := n.metrics
+	if metrics == nil { // Minimal handler fixtures may omit the running node.
+		metrics = observability.New()
+	}
 	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", metrics.Handler())
 	registerCrashInspection(mux, n)
 	mux.HandleFunc("GET /_debug/transactions/events", func(w http.ResponseWriter, r *http.Request) {
 		id := r.URL.Query().Get("id")
@@ -107,7 +113,7 @@ func (n *Node) HTTPHandler() http.Handler {
 	mux.HandleFunc("/_range/stats", n.handleStats)
 	mux.HandleFunc("/_range/metadata", n.handleMetadata)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
-	return mux
+	return metrics.HTTP(mux, "/_range/execute", "/_range/stats", "/_range/metadata", "/healthz")
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -26,6 +26,7 @@ Use the [transaction deployment guide](docs/transaction-deployment.md) to start 
 - [Evaluation and validation commands](docs/evaluation.md): performance workloads, failure tests, source identity, and result interpretation.
 - [Recorded validation evidence](docs/validation-evidence.json): selected results from earlier local Docker runs, with source-summary hashes.
 - [Visualizer walkthrough](docs/transaction-visualizer.md): routing, cross-range transfers, conflict detection, MVCC, and recovery scenes.
+- [Grafana monitoring](docs/monitoring.md): optional historical metrics for local or Azure deployments, including latency, errors, transaction outcomes, and Raft progress.
 
 ## Business Value
 

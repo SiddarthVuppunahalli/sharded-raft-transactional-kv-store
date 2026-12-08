@@ -1,0 +1,3 @@
+[
+  {"targets": ["visualizer:8080"], "labels": {"node": "visualizer"}}
+]

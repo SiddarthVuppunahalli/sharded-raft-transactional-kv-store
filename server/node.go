@@ -23,6 +23,7 @@ import (
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/api/kvpb"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/observability"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transport"
 )
@@ -61,6 +62,7 @@ type Config struct {
 }
 
 type Node struct {
+	metrics     *observability.Metrics
 	cfg         Config
 	manager     *multiraft.Manager
 	transport   *transport.GRPCTransport
@@ -123,6 +125,7 @@ func NewNode(cfg Config) (*Node, error) {
 		cfg.StateMachine = NewMemoryStateMachine()
 	}
 	n := &Node{
+		metrics:      observability.New(),
 		cfg:          cfg,
 		metadataAPI:  metadataAPI,
 		manager:      multiraft.NewManager(),
@@ -214,6 +217,7 @@ func NewNode(cfg Config) (*Node, error) {
 	if cfg.EnableTransactions {
 		n.configureTransactions()
 	}
+	n.metrics.Registry.MustRegister(&raftCollector{node: n})
 	return n, nil
 }
 
@@ -226,7 +230,7 @@ func (n *Node) Serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	n.grpc = grpc.NewServer()
+	n.grpc = grpc.NewServer(grpc.UnaryInterceptor(n.metrics.Unary))
 	kvpb.RegisterKVServer(n.grpc, &kvService{n: n})
 	kvpb.RegisterAdminServer(n.grpc, &adminService{n: n})
 	kvpb.RegisterRaftTransportServer(n.grpc, &transport.Server{Groups: n.manager})

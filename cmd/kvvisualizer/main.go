@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/client"
+	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/observability"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
 )
 
@@ -75,7 +76,9 @@ func main() {
 }
 
 func (s *demoServer) handler() http.Handler {
+	metrics := observability.New()
 	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", metrics.Handler())
 	mux.HandleFunc("GET /api/state", s.state)
 	mux.HandleFunc("GET /api/cluster", s.cluster)
 	mux.HandleFunc("GET /api/transaction", s.transaction)
@@ -90,12 +93,12 @@ func (s *demoServer) handler() http.Handler {
 	})
 	web, _ := fs.Sub(assets, "web")
 	mux.Handle("GET /", http.FileServer(http.FS(web)))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return metrics.HTTP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'")
 		ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 		defer cancel()
 		mux.ServeHTTP(w, r.WithContext(ctx))
-	})
+	}), "/api/state", "/api/cluster", "/api/transaction", "/api/trace", "/api/lookup", "/api/snapshots", "/api/snapshots/", "/api/reset", "/api/transfer")
 }

@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+scrape_configs:
+  - job_name: kvnode
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/kvnodes.json]
+        refresh_interval: 10s
+  - job_name: visualizer
+    file_sd_configs:
+      - files: [/etc/prometheus/targets/visualizer.json]
+        refresh_interval: 10s

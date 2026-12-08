@@ -1,0 +1,5 @@
+[
+  {"targets": ["kv1:8080"], "labels": {"node": "kv1"}},
+  {"targets": ["kv2:8080"], "labels": {"node": "kv2"}},
+  {"targets": ["kv3:8080"], "labels": {"node": "kv3"}}
+]

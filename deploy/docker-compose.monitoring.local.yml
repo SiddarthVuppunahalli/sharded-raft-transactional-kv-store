@@ -1,0 +1,10 @@
+# Attach the standalone monitoring project to the already running local cluster.
+services:
+  prometheus:
+    volumes:
+      - ./monitoring/targets-local:/etc/prometheus/targets:ro
+    networks: [default, kvnet]
+networks:
+  kvnet:
+    external: true
+    name: ${KV_MONITOR_NETWORK:-kvstore_kvnet}
