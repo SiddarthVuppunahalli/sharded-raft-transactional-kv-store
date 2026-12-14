@@ -17,7 +17,7 @@ unavailable; the UI does not simulate successful migrations or protocol events.
 
 This project implements a distributed key-value database that partitions keys into fixed ranges and replicates each range with its own Raft consensus group (Multi-Raft). A replicated metadata service directs requests to range leaders and allocates monotonic timestamps. Raft provides leader election and durable log replication. Multi-Version Concurrency Control (MVCC) retains committed versions for snapshot reads, and a durable two-phase commit (2PC) coordinator records a single commit or abort decision for transactions spanning ranges.
 
-The prototype supports replication, leader failover, range routing, concurrent transactions, and atomic cross-range writes. Transaction isolation targets **snapshot isolation**. The [maintenance migration tool](docs/maintenance-migration.md) exports latest values into fresh groups with split boundaries and different replica placements, retaining the old deployment and history. It starts a new snapshot/transaction epoch and still needs its real Docker gate. Transaction history fences live structural edits; serializable cross-range transactions and online migration are not implemented. See [current status](docs/current-status.md) for requirement mapping and remaining validation.
+The prototype supports replication, leader failover, range routing, concurrent transactions, and atomic cross-range writes. Transaction isolation targets **snapshot isolation**. The [maintenance migration tool](docs/maintenance-migration.md) exports latest values into fresh groups with split boundaries and different replica placements, retaining the old deployment and history. It starts a new snapshot/transaction epoch; the local three-node Docker migration and fault/restart gates passed for 961 values. Transaction history fences live structural edits; serializable cross-range transactions and online migration are not implemented. See [current status](docs/current-status.md) for implemented behavior, validation scope and limitations.
 
 ## Run and evaluate
 
@@ -32,7 +32,7 @@ Use the [transaction deployment guide](docs/transaction-deployment.md) to start 
 
 Applications such as inventory management, order processing, and account services need data that remains correct when servers fail. Partitioning key ranges lets the database distribute load and add capacity as data grows. Replication keeps a range available after a replica fails, provided its Raft group retains a majority. MVCC supports concurrent reads, while 2PC prevents a multi-range update from committing on only some ranges. Together, these capabilities reduce the need for application teams to build their own sharding, failover, and transaction recovery logic.
 
-## A Proposed Architecture Diagram
+## Architecture
 
 ```mermaid
 flowchart TB

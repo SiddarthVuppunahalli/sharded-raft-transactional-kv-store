@@ -95,14 +95,14 @@ leader changes, replica-order normalization, completed/legacy pins and restart.
 Go tests cover malformed/missing binding responses, participant/local mismatch,
 cross-range bound transactions, retries and persistent identity checks.
 
-The ignored Docker suite adds `topology-fencing`, a read-only audit of metadata
+The Docker suite adds `topology-fencing`, a read-only audit of metadata
 pins and live physical descriptors. The owned-abandonment probe now uses bound
 records too. The suite never attempts a structural map edit or physical migration
-on the user's data. Real online split/move operation is not validated or enabled.
+on the source data. Real online split/move operation is not validated or enabled.
 
 The November 30 Docker run passed the read-only audit (pins [1,2], matching
 metadata/physical boundaries and replicas), bound owner-abandonment recovery,
 metadata front-endpoint failure and both restart persistence checks. The bank
 run had 38 audits, zero violations and zero request errors. Full Go tests/vet and
 all 23 Python metadata tests passed. Structural-change rejection remains covered
-by state-machine tests, not by mutating the user's live topology.
+by state-machine tests, not by mutating the live source topology.

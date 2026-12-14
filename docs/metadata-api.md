@@ -1,15 +1,13 @@
-# Metadata requirements for the transaction coordinator
+# Metadata transaction API
 
-This is the chosen implementation contract. Coordinator/client work proceeds
-against it without waiting for another API design round. The local metadata
-prototype already implements the journal; the teammate's deployment must expose
-the same behavior. The live service has not been validated against these shapes.
+The local metadata service implements this contract for routing, timestamps,
+transaction decisions, ownership leases and topology fencing.
 
 ## Base URL and existing endpoints
 
-Configure `KV_METADATA_URL=https://crimmer.lol/be` for the hosted service, or
-`http://metadata:8080` for the Compose network. Paths below are appended to this
-base; `/be` is preserved. Internal Docker gRPC peer addresses are configured
+Configure `KV_METADATA_URL=http://metadata:8080` for the Compose network.
+A reverse-proxied deployment can use a base URL with a path such as `/be`.
+Paths below are appended to this base; `/be` is preserved. Internal Docker gRPC peer addresses are configured
 separately through `KV_PEERS`; metadata leader IDs identify those peers.
 
 | Method | Path | Request | Successful response |
@@ -21,7 +19,7 @@ Ranges are half-open. Null/empty boundaries mean unbounded. A leader of zero
 means unavailable, not node zero. Every nonzero leader must belong to the replica
 set. IDs/timestamps are positive integer JSON numbers, decoded without floats.
 
-## Journal endpoints to implement/expose
+## Journal endpoints
 
 All successful responses are HTTP 200. `Record` means the full JSON object shown
 below, including `requestHash`, `participants`, and `acknowledged`.
@@ -54,7 +52,7 @@ hash the deterministic protobuf encoding of the complete request. Existing
 low-level coordinator requests use their normalized JSON encoding instead;
 metadata does not need to understand either payload format.
 
-## Required semantics
+## State-machine semantics
 
 1. Begin is durable before returning. IDs are stable across retries (1..128
    bytes on the Go API). Bind the hash and complete participant set immutably.
@@ -83,7 +81,7 @@ metadata does not need to understand either payload format.
    an unknown outcome, **never an implied abort**. Never return an empty success
    object for an unknown transaction.
 
-## Coordinator behavior already built against this contract
+## Coordinator behavior
 
 The coordinator journals Begin, fans out prepares, journals a decision, and
 delivers that exact decision to all participants. Public one-shot requests have
@@ -99,8 +97,9 @@ same acknowledgment/recovery protocol applies to every range.
 
 Legacy PENDING recovery does not invent an abort: the original coordinator or an
 identical request retry may still be active. The opt-in ownership/lease extension
-below adds metadata-journaled expiry aborts for new owned requests. Keep range
-topology fixed during active transactions; split/move fencing is not implemented.
+below adds metadata-journaled expiry aborts for new owned requests.
+Transaction history pins the range topology. The optional binding extension
+below validates physical range identity; maintenance migration starts a new epoch.
 
 ## Router and deployment notes
 
@@ -136,8 +135,8 @@ base URL must expose the same API paths, including any `/be` reverse-proxy prefi
 ## Optional coordinator recovery extension
 
 The baseline API above remains usable with `KV_TXN_RECOVERY=false` (default).
-To enable automatic abandonment recovery, implement the protocol in
-`transaction-recovery.md` and then enable `KV_TXN_RECOVERY=true` on KV nodes:
+Automatic abandonment recovery uses the protocol in
+`transaction-recovery.md` when `KV_TXN_RECOVERY=true` on KV nodes:
 
 - Begin optionally accepts `ownerToken`; new owned records return `ownerToken`
   and `leaseExpiresAtTick`. Retried Begin cannot steal ownership or renew it.
@@ -152,8 +151,8 @@ To enable automatic abandonment recovery, implement the protocol in
   commits must fail. Legacy PENDING records are not automatically expired.
 
 The local prototype implements this extension; the Docker owner-process-loss
-probe passed for 0/1/2 prepares, late-operation fencing and successful new writes. It
-requires a follow-up to the earlier baseline teammate message. No ownership
+probe passed for 0/1/2 prepares, late-operation fencing and successful new writes.
+No ownership
 transfer to a replacement committing coordinator is part of this extension.
 
 ## Optional static topology fencing extension
@@ -173,6 +172,5 @@ pin just because all participants acknowledged: snapshots and retries remain.
 
 GET `/internal/transactions/topology` reports the pinned IDs and
 `onlineChangesSupported:false` for control-plane visibility. It is not a
-migration reservation. Keep physical splits/moves disabled for transaction
-ranges until storage-side migration/fencing is integrated. The local prototype
-does not yet implement those physical APIs.
+migration reservation. Physical online splits/moves within a transaction epoch are not implemented.
+Maintenance migration copies latest values into separate fresh groups.

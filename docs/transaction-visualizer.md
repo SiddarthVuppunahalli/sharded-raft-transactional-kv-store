@@ -79,48 +79,27 @@ replicas of the same cluster. In direct mode, losing the only published metadata
 endpoint prevents journal/topology inspection even if gRPC operations still work;
 use the container mode to demonstrate metadata endpoint failover.
 
-## Presentation and exploration
+## Guided workflow and exploration
 
-The default entry point is a four-presenter walkthrough: **Make a transfer**,
-**Follow the request**, **Survive a failure**, **Verify the outcome**. The shared
-topology stays mounted. Next/Previous and numbered step buttons preserve the
-selected request, trace playback and held snapshot without performing operations.
-The evidence strip reports actual balances, selected decision/acknowledgments,
-held timestamp and KV endpoint reachability; it does not certify a fault or recovery.
+The default guided workflow exposes Make a transfer, Follow the request,
+Survive a failure and Verify the outcome. Navigation preserves the selected
+request, trace playback and held snapshot without submitting operations.
+The evidence strip reports balances, decisions/acknowledgments, held timestamps
+and KV endpoint reachability. It does not certify the cause of an outage.
 
-See the complete [four-person script and rehearsal checklist](live-demo-script.md).
+Explore features exposes routing, stale-write conflicts, snapshot comparisons,
+recovery controls, architecture notes and recorded benchmark import. Diagnostics
+show per-range terms/indexes and configured metadata endpoint checks.
 
-1. Transfer 10 from initialized 100/100 balances. Show 90/110 and the durable outcome.
-2. Replay the same request and look up both keys to explain placement and 2PC.
-3. Capture a before-snapshot, stop one rehearsed VM externally, then manually
-   transfer 5 through survivors. Restore the VM externally. Local Docker recipes
-   are expandable and explicitly distinguished from Azure machine controls.
-4. Re-read the held timestamp and current values. With no other writers, expect
-   historical 90/110 versus current 85/115, total 200. Inspect the latest decision.
+Fault controls display external commands; the frontend does not execute them.
+The container recipes describe process faults, not VM or host failures. A generic
+node kill does not establish a precise coordinator crash window. The separate
+crash-window and cold-restore suites have independent validation scope.
 
-**Explore features** reveals the original tabs for conflicts, routing, restart
-checks, maintenance boundaries and recorded evaluation. Technical diagnostics are expandable; speaker cues remain in the separate script. Returning to the presentation does not reset data.
-Keep the public UI on a surviving host and rehearse against the actual cloud layout.
-
-Optional supporting evidence: open **Reference & results** for architecture notes
-and recorded evaluation. Import actual benchmark JSON and compare equivalent
-configurations. These measurements are recorded experiments, not live counters
-or freshly run audits. Expand **Inspect raw replica state & metadata endpoints**
-when explaining Raft terms and indexes. The main presentation can stay focused
-on operation, placement, decision and result.
-
-The partition/delay recipes use the existing `faults/` scripts, Bash and the
-checked-in three-node Compose network layout. They are displayed, never executed
-by the visualizer. Keep a majority available, run faults only on your demo cluster
-and heal/restore every affected node afterward. A generic node kill does not
-establish a precise coordinator crash window. The validated four-window suite and
-cold backup/restore gate remain separate supporting evidence.
-
-Live refresh polls every five seconds while the page is visible. It reads both
-balances and checks cluster reachability and incomplete journal records. Disable
-it to pause polling. Every snapshot uses the real public transaction API and
-therefore creates a retained read-only journal record; close the page after the
-demo. This is a presentation tool rather than a long-running monitoring system.
+Live refresh polls every five seconds while the page is visible. Each coherent
+account read uses the public transaction API and creates a retained read-only
+journal record. The Live control pauses polling. Prometheus/Grafana provide
+long-running metrics collection separately.
 
 ## Interpreting the display
 
@@ -160,13 +139,12 @@ No benchmark is launched by the UI. Missing measurements are not shown as zero.
 Bank completed-attempt counts may include aborts/no-ops and are not committed
 transfer counts. Correctness labels are reported source values, not a new audit.
 
-## Submission boundary
+## Scope
 
-Rehearse every chosen scene against the actual cluster in a browser before
-recording. Passing adapter/JavaScript tests does not establish browser rendering,
-Docker image startup or a final integrated end-to-end pass. The visualizer adds
-observability and explanations; it does not finish missing physical migration,
-metadata consensus instrumentation or final performance evaluation requirements.
+The visualizer observes the configured deployment and recorded service events.
+It does not execute migration, expose metadata Raft internals or measure cloud
+fault tolerance. Adapter/JavaScript tests cover API and fixture behavior; browser
+rendering and Docker operations have separate integration evidence.
 
 ## Checks
 
@@ -193,9 +171,8 @@ COMMITTED plus 2/2 acknowledgments, and actual old/current reads were verified
 against the running cluster. Held balances were 70/130 while the latest read was
 69/131; a reverse transfer restored the original 70/130, total 200. The recovery
 scene's controls were inspected without injecting another fault. Seven JavaScript
-tests and selected Go adapter/MVCC/embedded-asset tests passed. Cloud layout,
-metadata endpoint failover and fault-scene rendering still require rehearsal on
-the deployed topology.
+tests and selected Go adapter/MVCC/embedded-asset tests passed. That check covered the local deployment; cloud operation and metadata
+endpoint failover were outside its scope.
 
 The subsequent [request animation rehearsal](request-animation.md) checked real
 cross-node commit and abort playback on an isolated three-KV cluster. This adds

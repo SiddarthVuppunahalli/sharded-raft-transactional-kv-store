@@ -1,8 +1,12 @@
 # Transaction implementation contract
 
-## Current checkpoint
+## Overview
 
-Metadata journals transactions through its existing Raft log and synchronous SQLite state machine. Go supplies durable MVCC participants, ordered snapshot reads, public gRPC transactions, and terminal-decision recovery. Enable the new API with `KV_TRANSACTIONS=true` / `--transactions`, persistent data and metadata URLs. Both HTTP and gRPC single-key operations use MVCC in this mode. End-to-end tests exercise the API through in-memory gRPC with real Raft/Pebble and a metadata HTTP contract fixture. Docker bank, leader-crash, partition, metadata endpoint failover and restart persistence smoke cases have passed. Optional owned-PENDING expiry-abort recovery also passed the Docker owner-process-loss probe; exhaustive public-coordinator crash windows and backup restoration remain unfinished. The chosen external metadata contract is in `metadata-handoff.md`.
+Metadata journals transaction decisions through Raft and synchronous SQLite.
+Go provides durable MVCC participants, public gRPC transactions and periodic
+terminal-decision recovery. Transaction mode uses versioned reads and writes on
+both HTTP and gRPC surfaces. The API contract is in [metadata API](metadata-api.md),
+and observed integration results are summarized in [current status](current-status.md).
 
 ## Internal metadata API
 
@@ -43,7 +47,7 @@ API extension, compatibility boundary and test coverage. The MVCC timestamp
 counter does not measure lease time, and recovery does not transfer ownership
 to another coordinator that might commit.
 
-## Remaining integration
+## Participant storage integration
 
 `transactions.State` implements committed versions, tombstones, intents, conflict checks, immutable outcomes and serialization. Its caller must serialize commands through Raft and atomically persist the changed state and applied index in Pebble. Serialization alone does not provide durability. A rejected prepare is a transaction result, not a fatal Raft-loop failure.
 

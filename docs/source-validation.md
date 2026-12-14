@@ -1,9 +1,8 @@
 # Passing source validation
 
-Current-checkout caveat: the December 7 metadata recovery-index and read-barrier
-performance changes postdate this run. This remains historical evidence for the
-previous database implementation; fresh source validation is required for the
-updated build. The 16-worker baseline stall is not yet resolved by runtime evidence.
+This December 6 run predates later metadata and maintenance changes. It is
+historical evidence for its recorded implementation, not a full validation
+of the current checkout.
 
 Run: `20261206-225933-ebc3d7`, completed December 6, 2026 (Pacific time).
 Raw evidence: `.local-tests/runs/20261206-225933-ebc3d7/`.
@@ -51,10 +50,8 @@ measurements do not replace the final performance scenario set.
 - All-KV restart preserved every account value. All-metadata restart preserved
   the selected journal record and advanced timestamps from 6515 to 6528.
 
-## Remaining gates
+## Coverage limits
 
-Run the final performance evaluation before maintenance migration, because a
-successful migration retains the source in a stopped state. Physical split/move
-validation, post-migration workload, browser rehearsal, final report assembly and
-race-detector validation remain separate gates. No source-code fix is indicated
-by this validation run.
+This source run did not establish current-build high-load performance,
+race-detector success or online migration. The later bounded maintenance
+result is recorded separately in [maintenance evidence](maintenance-validation.json).

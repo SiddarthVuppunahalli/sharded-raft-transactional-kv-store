@@ -86,7 +86,7 @@ This supports the supplied static three-node KV/three-node metadata recipe,
 internal peer aliases and root-user images. Custom commands, external peer
 addresses, other mounts or non-root images require an explicit deployment
 adapter. Physical splits/migrations and restoring over existing volumes are
-not supported. No API changes are required from the metadata teammate.
+not supported. The existing metadata API is unchanged.
 
 ## Operating the restored fork
 
@@ -116,7 +116,7 @@ deletes the originals or prunes old backups/clone volumes automatically.
 archive/manifest rejection, cancellation, restart failures, fresh-volume
 ownership and failure cleanup without a Docker daemon. `go vet ./...` passes.
 
-The ignored runner provides the real-engine gate:
+The validation runner provides the real-engine gate:
 
 ```powershell
 python scripts/validation/run_docker_tests.py --check-go --tests backup-restore

@@ -5,7 +5,7 @@
 Enable `--transaction-recovery` / `KV_TXN_RECOVERY=true` on Go nodes after all
 metadata replicas support this extension. It requires transaction mode and is
 enabled by the local transaction Compose overlay. The flag defaults to false
-for compatibility with the baseline teammate API. It changes no protobuf RPCs.
+for compatibility with the baseline metadata API. It changes no protobuf RPCs.
 
 Recovery aborts abandoned transactions; it does not transfer ownership to a new
 coordinator that might commit unknown request contents. The request ID, hash,
@@ -84,7 +84,7 @@ owned transactions and exits after 0, 1 or 2 durable range prepares. It requires
 explicit ABORTED records and all acknowledgments, rejects late commit/prepare,
 verifies aborted writes stayed invisible, and performs new writes on those keys.
 This is an owner-process-loss probe, not a hard kill of the public KV coordinator
-at a precisely instrumented execution window. The user-run Docker case passed
+at a precisely instrumented execution window. The Docker case passed
 on November 30 after fixing the Go client's handling of Get routing responses.
 All three abandoned requests became ABORTED with acknowledgments [1,2]; late
 operations were fenced, subsequent cross-range writes/readbacks succeeded,

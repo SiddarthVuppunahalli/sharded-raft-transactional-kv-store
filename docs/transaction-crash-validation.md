@@ -94,4 +94,4 @@ preserved and clone containers were stopped. The gate covers these four
 boundaries for an owned, topology-bound, two-range public transaction.
 It does not establish every instruction-level interleaving, behavior under
 simultaneous quorum loss, production cutover, online migration or a race-detector
-pass. Existing ordinary-build correctness and recovery tests remain required.
+pass. Ordinary-build correctness and recovery tests have separate coverage.

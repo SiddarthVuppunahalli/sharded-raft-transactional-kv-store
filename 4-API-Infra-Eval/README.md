@@ -2,10 +2,10 @@
 
 This part covers the gRPC APIs, the Docker Compose cluster, fault injection, and the evaluation suite. You don't need Go or protoc on your machine, only Docker.
 
-For the integrated transaction deployment and final submission checks, follow
+For the integrated transaction deployment and evaluation commands, follow
 [the evaluation guide](../docs/evaluation.md). The evaluation runner now defaults
 to the three-KV/three-metadata transaction overlay. Base Compose alone leaves the
-transaction RPC disabled. The final workflow also needs host Python 3 and Bash;
+transaction RPC disabled. The evaluation tools also need host Python 3 and Bash;
 the packaged recovery suite runs directly from PowerShell with Python.
 
 | Checklist item | Status | Where |
@@ -13,7 +13,7 @@ the packaged recovery suite runs directly from PowerShell with Python.
 | Typed gRPC/Protobuf APIs for client requests, inter-node Raft transport and transaction coordination | Done | [`proto/kv/v1/kv.proto`](../proto/kv/v1/kv.proto), generated code in [`api/kvpb`](../api/kvpb), Raft transport in [`transport/`](../transport), node server in [`server/`](../server), client library in [`client/`](../client) |
 | Docker Compose deployment for reproducible multi-node clusters with realistic network topologies | Done | [`docker-compose.yml`](../docker-compose.yml), [`deploy/docker-compose.5node.yml`](../deploy/docker-compose.5node.yml), [`Dockerfile`](../Dockerfile), WAN profile in [`faults/delay.sh`](../faults/delay.sh) |
 | Scripts that simulate node crashes, network partitions and delayed messages during active workloads | Done | [`faults/`](../faults) |
-| Test suite for throughput, read/write latency, failover time, and transaction correctness under failure | Done (the bank/txn check activates once Part 3 registers `Txn`) | [`cmd/kvbench`](../cmd/kvbench), [`eval/run_eval.sh`](../eval/run_eval.sh), [`eval/report.py`](../eval/report.py), [`server/cluster_test.go`](../server/cluster_test.go) |
+| Test suite for throughput, read/write latency, failover time, and transaction correctness under failure | Implemented; bank checks use transaction mode | [`cmd/kvbench`](../cmd/kvbench), [`eval/run_eval.sh`](../eval/run_eval.sh), [`eval/report.py`](../eval/report.py), [`server/cluster_test.go`](../server/cluster_test.go) |
 
 ## Quick start
 
@@ -59,17 +59,17 @@ peer kvnodes (transport/)
 ```
 
 - **One connection per peer carries the traffic for every range.** Each Raft message is tagged with `range_id`. Sends are batched and asynchronous. If a peer is unreachable or its queue is full, messages are dropped (Raft retransmits) and the peer is reported with `ReportUnreachable`, so a dead node never blocks the Raft loop.
-- **Reads go through the Raft log.** That makes them linearizable even when a follower serves them. One effect: read throughput is about the same as write throughput. Adding ReadIndex/lease reads would be a good optimisation later.
+- **Baseline reads go through the Raft log.** Ordered reads use the range's quorum-backed log. Transaction mode adds the MVCC snapshot semantics described in the repository's transaction documentation.
 - **Errors map to gRPC codes.** No leader or a stopped node returns `UNAVAILABLE` (retryable). A commit timeout returns `DEADLINE_EXCEEDED`: the outcome is unknown and the write may still commit, and the linearizability checker models it that way.
 - **The client is range-aware.** It learns the range map and leaders from `Admin.Status`, sends each request to the range leader, and fails over to other nodes on retryable errors.
 
-## How the other parts plug in
+## Integrated components
 
 | Part | Hook | Notes |
 |---|---|---|
-| **1. Consensus & storage (Mukesh)** | `server.Config.StateMachine` (`Apply(rangeID, index, cmd)`), and pass a Pebble `raft.Storage` in `NewNode` | Today: `raft.NewMemoryStorage()` plus `MemoryStateMachine`. I added `Group.Step`, `Status`, `IsLeader`, `Leader`, `ReportUnreachable` and `Manager.Groups` to `multiraft` so the network transport can drive the groups, plus `Command.ReqID` so a node can match committed entries to waiting requests. |
-| **2. Sharding & metadata (Pranav)** | `RangeDescriptor`, `RoutingError` (`NOT_LEADER`, `KEY_OUT_OF_RANGE`, …) and `Timestamp` messages in the proto. The node currently routes with `multiraft.Manager.Lookup` over static splits (`KV_SPLITS`). | Replace the static splits with the metadata service, and fill `leader_hint` / `generation`. The client already refreshes its range map from `Admin.Status` after failures. |
-| **3. Transactions (Siddarth)** | Implement `server.TxnHandler` (client `Txn` RPC) and `kvpb.TxnParticipantServer` (`Prepare`, `Commit`, `Abort`, `QueryStatus`), then set them in `server.Config{Txn: ..., Participant: ...}` | Until then, `Txn` returns `UNIMPLEMENTED` and the bank scenario reports `SKIPPED`. Once registered, `eval/run_eval.sh` checks the money-conservation invariant with and without faults, with no further changes needed. |
+| Consensus & storage | `multiraft.Group`, peer transport and Pebble-backed Raft storage | Persistent per-range logs and applied participant state |
+| Sharding & metadata | `RangeDescriptor`, `Admin.Status`, metadata routing and timestamp APIs | Registered range descriptors and range-aware client routing |
+| Transactions | `server.TxnHandler` and participant Prepare/Commit/Abort/QueryStatus RPCs | Enabled by the transaction overlay; bank workloads exercise cross-range transfers and balance audits |
 
 ## Fault injection (`faults/`)
 
@@ -171,7 +171,8 @@ From [`sample-results-router/summary.md`](sample-results-router/summary.md):
 | Leader crash during load | 1,171 | 0 | 11 / 20 | 0.9 s | |
 | Random crashes, partitions and delays | 848 | 0 | 8 / 13 | 2.0 s | Linearizable (25,460 ops) |
 
-## Known limitations (depend on the other parts)
+## Scope of sample results
 
-- **Raft log snapshots/compaction aren't implemented.** The log grows without limit, so the eval runner starts fresh containers for each scenario.
-- **Ranges are static, from `KV_SPLITS`.** Range splits and replica movement come from Part 2.
+- These sample artifacts describe earlier baseline experiments, not final-build transaction or performance validation.
+- Live topology is static within a transaction epoch. The [maintenance workflow](../docs/maintenance-migration.md) copies latest values into new groups with different boundaries or placement.
+- Current behavior, validation scope and limits are summarized in [implementation status](../docs/current-status.md).

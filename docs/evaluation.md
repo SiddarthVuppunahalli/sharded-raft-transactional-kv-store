@@ -121,9 +121,9 @@ python -m unittest discover -s tests -p "test_transaction*.py"
 
 The race detector needs CGO and a supported C toolchain. A Linux Go Docker image
 with a C compiler is an alternative when Docker access is available. Socket or
-Docker permission failures in the assistant environment are incomplete checks.
+Permission failures are incomplete checks, not passing results.
 
-## Report and presentation evidence
+## Measurement semantics
 
 Keep measured runs separate from the historical extract in `validation-evidence.json`.
 For the final build, report workload, concurrency, data/value sizes, duration,
@@ -151,8 +151,7 @@ Replace the run directory names with actual completed runs. The generator reject
 missing scenarios, failed/skipped gates, absent audits, non-rebuilt validation and
 different database, fault-tooling or validation-code fingerprints. Evaluation-only
 harness fixes are recorded independently and do not invalidate earlier database
-gates; full per-run fingerprints remain in provenance. Complete database and
-validation edits before these runs so they identify the same implementation. It
+gates; full per-run fingerprints remain in provenance. Matching database and validation fingerprints identify the tested implementation. It
 reports an unrecorded race gate as NOT_RUN; neither the
 report nor standard tests imply race-detector success. Historical evidence cannot
 be substituted for final-build measurements.
