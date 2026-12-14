@@ -1,9 +1,8 @@
 # Grafana monitoring
 
 The visualizer explains individual operations. Grafana records how the deployed
-system behaves over time, especially during a leader crash and recovery. This is
-worth adding as a small operations dashboard for the class demo. Keep the
-visualizer as the main demonstration of routing, 2PC, MVCC and correctness.
+system behaves over time, including endpoint availability, request load and
+per-range Raft progress during failure and recovery.
 
 The path is: KV nodes and visualizer expose `GET /metrics`; Prometheus scrapes
 them every five seconds; Grafana queries Prometheus. No browser CORS change is
@@ -102,30 +101,34 @@ long-term operation.
 ## Local Compose setup
 
 Start the transaction cluster and visualizer using the existing deployment
-guides, rebuilding both Go images. Then use the local overlay to let Prometheus
-reach the containers directly, including the visualizer whose host port binds
-to loopback:
+guides, rebuilding both Go images. Then use the local overlay and its
+`targets-local` files to select the deployment to scrape:
 
 ```sh
 export GRAFANA_ADMIN_PASSWORD='REPLACE_WITH_A_STRONG_PASSWORD'
 docker compose -p kvmonitor -f deploy/docker-compose.monitoring.yml -f deploy/docker-compose.monitoring.local.yml up -d
 ```
 
-This uses the existing `kvstore_kvnet` network and the `targets-local` files,
-rather than the Azure target files. If the cluster uses a different Compose
-project name, set `KV_MONITOR_NETWORK` to its network name. Monitoring startup
-does not start/restart the app. Open Grafana at `http://localhost:3000`.
+The local targets currently follow the migrated three-node demo on Docker
+Desktop: `host.docker.internal:28081`, `:28082`, `:28083`, and the host frontend
+at `host.docker.internal:8091`. These endpoints were verified reachable from the
+Prometheus container. For the original deployment, change them to its published
+ports (8081..8083 and 8090), or use service DNS on the correct shared network.
 
-## Demo sequence
+The overlay also attaches the retained `kvstore_kvnet` network. If that network
+does not exist, set `KV_MONITOR_NETWORK` to an existing application network.
+An attachment to the original network does not redirect service DNS to a newly
+migrated project: stale `kv1:8080` / `visualizer:8080` targets will still fail.
+The host-published targets above avoid that ambiguity between retained epochs.
+Monitoring startup does not start/restart the app. Open Grafana at
+`http://localhost:3000/d/kvstore-operations`.
 
-1. Keep Grafana collecting for at least a minute before the failure experiment.
-   Perform transfers or run the existing workload while recording a baseline.
-2. Stop a leader using the existing Azure/container procedure. Watch endpoint
-   reachability, RPC errors/latency, and per-range terms and leader observations.
-3. Keep issuing requests, then restart the same node with its persistent data.
-   Watch reachability return and the node's commit index catch up.
-4. Return to the visualizer to inspect the decision, acknowledgments and the
-   coherent balance total. Use those observations to explain correctness.
+Prometheus reloads these target files automatically within ten seconds and
+scrapes every five seconds. Check <http://localhost:9090/targets>; all three KV
+targets and the visualizer should be UP. After cutover, select the last five
+minutes in Grafana; historical samples from the stopped source remain retained.
+
+## Sampling and interpretation
 
 Five-second sampling can miss a fast election or short backlog. Sparse traffic
 makes p95 noisy; no requests yields no latency/error-ratio data, rather than a

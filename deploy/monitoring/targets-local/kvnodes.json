@@ -1,5 +1,5 @@
 [
-  {"targets": ["kv1:8080"], "labels": {"node": "kv1"}},
-  {"targets": ["kv2:8080"], "labels": {"node": "kv2"}},
-  {"targets": ["kv3:8080"], "labels": {"node": "kv3"}}
+  {"targets": ["host.docker.internal:28081"], "labels": {"node": "kv1"}},
+  {"targets": ["host.docker.internal:28082"], "labels": {"node": "kv2"}},
+  {"targets": ["host.docker.internal:28083"], "labels": {"node": "kv3"}}
 ]

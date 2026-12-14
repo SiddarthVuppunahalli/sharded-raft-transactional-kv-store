@@ -1,3 +1,3 @@
 [
-  {"targets": ["visualizer:8080"], "labels": {"node": "visualizer"}}
+  {"targets": ["host.docker.internal:8091"], "labels": {"node": "visualizer"}}
 ]
