@@ -7,8 +7,8 @@ not delay, pause or resubmit the database operation.
 
 ## Activate on the existing local cluster
 
-Both the KV binary and visualizer have changed. Rebuild both images, then recreate
-the three KV containers and UI. This briefly interrupts KV service; persistent
+Build the KV and visualizer images, then recreate the three KV containers
+and UI. This briefly interrupts KV service; persistent
 volumes and the running metadata services are retained. Run from the repository:
 
 ```powershell
@@ -25,7 +25,7 @@ registration. Open <http://localhost:8090> and reload the browser after rebuildi
 2. Transfer 10. Capture starts before submission; the operation can finish while
    playback is still showing prepare events. Check **3/3 configured trace endpoints
    available**, COMMITTED, 2/2 acknowledgments and a conserved total of 200.
-3. Use **Pause**, **Step**, **Replay** and the speed selector to narrate the request.
+3. Use **Pause**, **Step**, **Replay** and the speed selector to inspect the recorded request.
    Replay submits no new transaction. **Watch selected request** loads retained
    events for an older request selected in this tab's history.
 4. Expand **Try a stale-write conflict**, then **Show stale-write conflict**.
@@ -55,9 +55,13 @@ captured network packets. A prepare/finish request first points to its logical
 range; the receive event identifies the actual receiving KV process. Metadata is
 shown as a logical group: these events do not identify its Raft leader. Followers'
 AppendEntries, vote messages and snapshot catch-up packets are not instrumented.
+At durable prepare and finish events, the UI illustrates fan-out from the recorded
+participant to the range's currently displayed replicas. The successful proposal
+confirms a majority commit, but the paths and individual follower acknowledgments
+are not recorded. The live topology can differ from the topology at event time.
 Cross-node ordering uses source timestamps as a best effort, with local sequences
 preserved; clocks are not assumed synchronized. Late events are sorted among the
-unplayed events without rewinding the presenter.
+unplayed events without rewinding playback.
 
 The topology is live while the event log is recorded. Leader changes after capture
 can therefore change the diagram under a replay. Pause playback to inspect an event,
@@ -97,14 +101,13 @@ Initialization and a transfer produced real prepare/finish events on both leader
 COMMITTED and 2/2 acknowledgments. A stale-write request produced ABORTED and 2/2
 cleanup acknowledgments; the preceding guarded transfer left balances 80/120,
 total 200. Pause, step and replay were exercised without resubmitting mutations.
-This establishes local instrumentation and presentation, not Azure readiness or
-three-replica metadata fault tolerance. Final Docker/source recovery validation
-and the Azure one-VM-down rehearsal remain required for the changed build.
+That check covered local instrumentation with one metadata process. It did not
+test three-replica metadata failover, cloud operation or exhaustive recovery.
 
 Checks include the real two-range public transaction fixture, trace buffer and
 journal error/recovery cases, SSE source handling, and JavaScript playback controls.
 
-Verification passed: all tests in `./transactions`, `./server` and
-`./cmd/kvvisualizer`, plus all 12 dependency-free JavaScript checks. The rebuilt
+That run passed tests in `./transactions`, `./server` and
+`./cmd/kvvisualizer`, plus the dependency-free JavaScript checks. The rebuilt
 UI was checked for clean replay reset, one-event stepping and a healthy SSE
 reconnect. Captured commit/abort events were saved with the isolated local run.

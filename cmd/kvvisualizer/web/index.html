@@ -24,6 +24,7 @@
 <section class="request-playback" id="request-playback" aria-label="Instrumented request playback">
 <div class="trace-heading"><div><p class="eyebrow">INSIDE THIS REQUEST</p><h3>Recorded 2PC events</h3></div><button id="trace-watch" class="secondary">Watch selected request</button></div>
 <p id="trace-status" class="trace-status" role="status">Make a transfer to capture its real coordinator and participant events.</p>
+<p id="trace-replication-note" class="trace-replication-note" hidden>Raft illustration: the range entry fans out to replicas; a majority commit is confirmed by the participant. Paths and individual follower acknowledgments are not recorded.</p>
 <code id="trace-current-id">No request selected</code>
 <div class="trace-controls"><button id="trace-pause" class="secondary" disabled>Pause</button><button id="trace-step" class="secondary" disabled>Step</button><button id="trace-replay" class="secondary" disabled>Replay</button><label for="trace-speed">Playback <select id="trace-speed"><option value="700">Slow</option><option value="200">Quick</option><option value="1400">Very slow</option></select></label><span id="trace-progress">0 events</span></div>
 <details class="trace-log"><summary>Captured event log &amp; scope</summary><ol id="trace-events" class="trace-events"><li>Waiting for a selected demo request.</li></ol><p class="hint">Slowed playback of coordinator and participant observations, not a Raft packet trace. Cross-node clock order is approximate.</p></details>

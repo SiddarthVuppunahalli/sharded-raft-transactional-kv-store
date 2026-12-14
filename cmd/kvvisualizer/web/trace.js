@@ -66,6 +66,34 @@ function traceActor(event) {
   return event.rangeId ? node?.querySelector(`.range-unit[data-range-id="${event.rangeId}"]`) || node : node;
 }
 
+function drawReplicationIllustration(event, source, panel, svg) {
+  if (!source || !event.rangeId) return;
+  const followers = [...document.querySelectorAll(`.range-unit[data-range-id="${event.rangeId}"]`)]
+    .filter(unit => unit !== source && !unit.closest('.topology-node.offline'));
+  const root = panel.getBoundingClientRect(), a = source.getBoundingClientRect();
+  svg.setAttribute('viewBox', `0 0 ${root.width} ${root.height}`);
+  const x1 = a.left + a.width / 2 - root.left, y1 = a.top + a.height / 2 - root.top;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  source.classList.add('trace-focus');
+  for (const follower of followers) {
+    const b = follower.getBoundingClientRect();
+    const x2 = b.left + b.width / 2 - root.left, y2 = b.top + b.height / 2 - root.top;
+    const path = `M${x1},${y1} Q${(x1+x2)/2},${(y1+y2)/2-18} ${x2},${y2}`;
+    svg.append(svgElement('path', {d:path, class:'trace-replication-path'}));
+    const dot = svgElement('circle', {r:4, class:'trace-replication-packet'});
+    if (reducedMotion) {
+      dot.setAttribute('cx', x2); dot.setAttribute('cy', y2);
+    } else {
+      const motion = svgElement('animateMotion', {dur:'0.6s', fill:'freeze', path, begin:'indefinite'});
+      dot.append(motion);
+      svg.append(dot);
+      motion.beginElement();
+      continue;
+    }
+    svg.append(dot);
+  }
+}
+
 function drawTraceEvent(event) {
   document.querySelectorAll('.trace-focus').forEach(node => node.classList.remove('trace-focus'));
   let target = traceActor(event), source = null;
@@ -87,6 +115,10 @@ function drawTraceEvent(event) {
   let svg = document.getElementById('trace-overlay');
   if (!svg) { svg = svgElement('svg', {id:'trace-overlay','aria-hidden':'true'}); panel.append(svg); }
   svg.replaceChildren();
+  if (['prepare_applied', 'finish_applied'].includes(event.kind)) {
+    drawReplicationIllustration(event, target, panel, svg);
+    return;
+  }
   if (!target || !source || source === target) return;
   const root = panel.getBoundingClientRect(), a = source.getBoundingClientRect(), b = target.getBoundingClientRect();
   svg.setAttribute('viewBox',`0 0 ${root.width} ${root.height}`);
@@ -106,6 +138,9 @@ function playTraceEvent() {
   const title = (traceLabels[event.kind] || event.kind) + (event.rangeId ? ' · Range ' + event.rangeId : '') + (event.decision ? ' · ' + event.decision : '');
   $('trace-status').textContent = title;
   $('trace-status').className = 'trace-status' + (event.kind.includes('unconfirmed') ? ' warning' : '');
+  const replicated = ['prepare_applied', 'finish_applied'].includes(event.kind);
+  const replicationNote = $('trace-replication-note');
+  if (replicationNote) replicationNote.hidden = !replicated;
   const item=element('li');
   item.append(element('strong',title),element('span',`KV ${event.nodeId} · source ${new Date(event.time).toLocaleTimeString()} · #${event.sequence}`));
   if (tracePlayback.cursor === 1) $('trace-events').replaceChildren();
@@ -124,6 +159,8 @@ function resetTraceDrawing(message) {
   document.querySelector('#trace-overlay')?.replaceChildren();
   $('trace-status').className='trace-status';
   $('trace-status').textContent=message;
+  const replicationNote = $('trace-replication-note');
+  if (replicationNote) replicationNote.hidden=true;
 }
 
 function startRequestTrace(id) {
