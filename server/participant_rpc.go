@@ -46,7 +46,11 @@ func (s *participantService) record(ctx context.Context, id string, rid uint64) 
 		if participant == rid {
 			for _, b := range r.ParticipantRanges {
 				if b.ID == rid {
-					if err := s.n.validateLocalBinding(b); err != nil {
+					check := s.n.validateLocalBinding
+					if r.Status != "PENDING" {
+						check = s.n.validateDecisionBinding
+					}
+					if err := check(b); err != nil {
 						return r, status.Error(codes.FailedPrecondition, err.Error())
 					}
 				}
