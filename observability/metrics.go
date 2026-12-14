@@ -43,6 +43,15 @@ type responseWriter struct {
 	code int
 }
 
+// Keep streaming support when the underlying writer can flush. Embedding only
+// ResponseWriter hides optional interfaces such as http.Flusher.
+type flushingResponseWriter struct {
+	*responseWriter
+	flusher http.Flusher
+}
+
+func (w *flushingResponseWriter) Flush() { w.flusher.Flush() }
+
 func (w *responseWriter) WriteHeader(code int) {
 	if w.code == 0 {
 		w.code = code
@@ -76,7 +85,11 @@ func (m *Metrics) HTTP(next http.Handler, routes ...string) http.Handler {
 		}
 		start := time.Now()
 		out := &responseWriter{ResponseWriter: w}
-		next.ServeHTTP(out, r)
+		var measured http.ResponseWriter = out
+		if flusher, ok := w.(http.Flusher); ok {
+			measured = &flushingResponseWriter{responseWriter: out, flusher: flusher}
+		}
+		next.ServeHTTP(measured, r)
 		if out.code == 0 {
 			out.code = http.StatusOK
 		}

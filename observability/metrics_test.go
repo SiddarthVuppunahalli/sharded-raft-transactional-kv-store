@@ -44,6 +44,25 @@ func TestHTTPBoundsLabelsAndExcludesScrapes(t *testing.T) {
 	}
 }
 
+func TestHTTPPreservesStreaming(t *testing.T) {
+	called := false
+	h := New().HTTP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("metrics wrapper hid Flusher")
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: trace\ndata: {}\n\n"))
+		flusher.Flush()
+		called = true
+	}), "/api/trace")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/trace", nil))
+	if !called || !w.Flushed || w.Code != 200 || w.Body.String() != "event: trace\ndata: {}\n\n" {
+		t.Fatalf("streaming response: called=%v flushed=%v code=%d body=%q", called, w.Flushed, w.Code, w.Body.String())
+	}
+}
+
 func TestTransactionAbortAndUnknownAreDistinct(t *testing.T) {
 	m := New()
 	for _, handler := range []grpc.UnaryHandler{
