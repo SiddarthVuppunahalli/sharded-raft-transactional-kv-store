@@ -1,129 +1,154 @@
-# Maintenance range splits and replica movement
+# Maintenance range migration
 
-This prototype performs **latest-value migration into a new deployment epoch**.
-Clients pause, pending transactions drain, source processes stop, committed values
-are exported read-only and imported through ordinary transactions into fresh Raft
-groups. The old deployment, volumes, MVCC history and journal remain available for
-inspection or rollback. No live topology pin is removed or bypassed.
+This is operator-initiated latest-value migration into a fresh deployment epoch.
+Clients pause, outstanding transactions drain, and source processes stop before
+export. Source containers, volumes, MVCC history and transaction records remain
+retained. Destination imports use ordinary guarded transactions in fresh groups.
+This is not online splitting or same-epoch Raft membership replacement.
 
-This is operator-initiated maintenance resharding, not online splitting, Raft
-membership replacement in an existing group, or transparent continuation of old
-snapshots/retries. Timestamp spaces and transaction histories are independent
-between source and destination. Reconnect clients explicitly and never replay an
-old transaction ID or snapshot against the new deployment. That separation is an
-operational cutover rule; the public API does not authenticate epoch provenance.
+## Default layout
 
-## Demonstration layout
+| Interval | Original range | Destination range | Destination replicas |
+|---|---|---|---|
+| Before `g` | 1 | 3 | 1,2,3 |
+| `g` through before `m` | 1 | 4 | 1,2,3 |
+| `m` onward | 2 | 2, in the new epoch | 1,2,3 |
 
-The checked-in `deploy/maintenance-layout.json` changes the default two-range map:
+`deploy/maintenance-layout.json` creates three independent Raft groups on three
+KV nodes. No fourth KV service is created. Custom layouts can change placement;
+logical key/byte statistics describe that placement, not optimal load balancing.
+Automatic split thresholds are not implemented.
 
-| Interval | Source range / replicas | Destination range / replicas |
-|---|---|---|
-| Before `g` | Range 1: nodes 1,2,3 | Range 3: nodes 1,2,3 |
-| `g` through before `m` | Range 1: nodes 1,2,3 | Range 4: nodes 2,3,4 |
-| `m` onward | Range 2: nodes 1,2,3 | Range 2 in the new epoch: nodes 1,2,3 |
+## Run
 
-The original range 1 splits into independent groups 3 and 4. For the upper child,
-node 4 replaces node 1 as a physical replica. The server creates storage/groups
-only on assigned nodes. Each child still has three voters. The driver records
-logical bytes/key counts per range and per node; a changed placement is not itself
-proof of optimal load balancing. Choose boundaries using measured key/byte stats;
-automatic threshold-triggered splitting is not implemented.
+The source requires transactions, owned recovery, topology fencing, one independent
+persistent volume per service and restart policies disabled. The default source
+is the three-KV/three-metadata transaction Compose deployment. The frontend,
+benchmarks and other clients must be paused during maintenance.
 
-## Prepare and run
-
-Use the registered transaction deployment, with owned recovery and topology
-fencing enabled. Stop the visualizer's polling, all benchmarks and other clients
-before running migration. Do not run concurrent administrative operations. The
-source driver currently supports the three-KV/three-metadata Compose deployment.
-
-Seed visible data on both sides of the proposed split if the existing dataset has
-none between `g` and `m`. The demonstration gate requires nonempty split/moved
-ranges so an empty replica cannot stand in for data movement:
+Optional visible seed data for both split children:
 
 ```powershell
-docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml run --rm tools kvctl put b-split-demo left
-docker compose -f docker-compose.yml -f deploy/docker-compose.transactions.yml run --rm tools kvctl put h-split-demo right
+$txnCompose = @('-f', 'docker-compose.yml', '-f', 'deploy/docker-compose.transactions.yml')
+docker compose @txnCompose run --rm tools kvctl put b-split-demo left
+docker compose @txnCompose run --rm tools kvctl put h-split-demo right
 ```
 
-Review the plan without contacting Docker or modifying a deployment:
+Review the layout without contacting Docker, then run with a fresh target name:
 
 ```powershell
 python scripts/maintenance/migrate.py --target migration-demo
-```
-
-Then run the full demonstration gate:
-
-```powershell
 python scripts/maintenance/migrate.py --target migration-demo --run --publish --verify-bank
 ```
 
-Use a fresh target name for every run. Existing project resources, unlabelled
-destination volume/network name collisions, malformed layouts and non-independent
-source volumes are rejected. Images are built before stopping source processes and
-the destination uses pinned image IDs. Builds need Docker and the normal image/module
-dependencies available. No paid infrastructure is required.
-
-## What the gate verifies
-
-1. All pending transactions and incomplete deliveries drain. After stopping KV
-   admission, the journal must still be empty of outstanding work.
-2. All source containers/volume consumers are stopped. A network-isolated helper
-   mounts KV volumes read-only. It reconstructs each replica's committed MVCC
-   prefix, including committed log entries not yet reflected in its checkpoint.
-   It chooses the greatest committed prefix and rejects equal-index disagreement,
-   prepared intents, legacy values, corrupt snapshots and inconsistent identity.
-3. Fresh groups start with the requested placement. Latest live values are
-   imported with absent-key guards and stable batch IDs, then all values are read
-   back byte-for-byte. Tombstones, old versions and outcomes stay on the source.
-4. Every node/range pair is inspected. Assigned replicas must contain the expected
-   live key count; unassigned nodes must return range-not-found.
-5. A guarded 100/100 to 90/110 transfer commits across two destination ranges.
-   Temporary probe values are deleted afterward.
-6. A destination replica is hard-killed. Verification must succeed through the
-   survivors, then pass again after every destination KV process restarts.
-7. With `--verify-bank`, a 40-second bank workload must contain audited transfer
-   activity and report zero invariant violations. This workload intentionally
-   resets/mutates the destination's ten benchmark accounts after preservation
-   checks; it leaves the source unchanged.
-
-Source/destination volumes are never overwritten or deleted. Failures stop only
-positively identified owned destination/helper containers before requesting source
-restart. If Docker or abrupt process termination prevents cleanup, inspect the
-saved IDs and state before continuing. Do not remove a lock until its run is idle.
-
-## Evidence, cutover and rollback
-
-Each run saves `.local-tests/migrations/<id>/report.json`, the checksummed
-`snapshot.json`, generated `compose.json`, command logs and optional bank JSON.
-The snapshot contains actual database values and remains ignored. `report.json`
-includes image IDs, source commit indexes via the snapshot, placement observations,
-key/byte counts and export/import timing. `maintenance_seconds` measures source
-stop through verification, including fault/restart gates; it is not pure copy time
-or the full operator-controlled client pause interval.
-
-On PASS, the source remains stopped and the destination stays running. With
-`--publish`, destination gRPC ports are `27001..27004`, metadata HTTP is `28080`
-and KV HTTP ports are `28081..28084`, all bound to loopback. Start a fresh visualizer:
+An already migrated deployment can be the source, preserving its latest writes:
 
 ```powershell
-go run ./cmd/kvvisualizer --listen 127.0.0.1:8091 --addrs localhost:27001,localhost:27002,localhost:27003,localhost:27004 --metadata-urls http://localhost:28080
+python scripts/maintenance/migrate.py --source-compose .local-tests/migrations/SOURCE_RUN_ID/compose.json --target migration-next --run --publish --verify-bank
 ```
 
-Open <http://localhost:8091>. Trace `b-split-demo`, `h-split-demo` and `x-viz-bob` to show the three ranges.
-Use a fresh browser session; adapter-held snapshots belong to its configured
-deployment. The visualizer observes placement and routes; it does not execute migration.
+`--source-compose` can be repeated for overlays. Source KV IDs are contiguous
+1..N, at most eight, with three metadata services. Discovery verifies all source
+services and independent volumes; every source KV replica is stopped and exported,
+including any node removed from destination placement.
 
-Before any new application writes, rollback consists of stopping the destination
-with the generated Compose file and starting the retained source containers whose
-IDs are in the report. After destination writes, the source is stale: rollback is
-not lossless without a new explicit reverse migration. Keep only one epoch serving
-clients at a time. The driver does not switch endpoints or delete either epoch.
+Existing target resources and volume/network name collisions are rejected.
+Builds finish before stopping the source; destination images are pinned by ID.
+No source/destination volume is overwritten or deleted. On failure, positively
+identified destination containers are stopped before source restart is requested.
+The saved report contains resource identities and cleanup results.
 
-## Validation boundary
+## Legacy PENDING recovery
 
-Local tests cover layout validation, committed suffix replay, binary values,
-corruption/intent rejection, retryable imports, cross-node coordination and safe
-orchestration ordering. A real Docker PASS from this driver is still required to
-claim a demonstrated physical split/move. Unit tests and an offline plan are not
-that evidence.
+The drain gate requires an empty `/internal/transactions` result. That endpoint
+includes PENDING records and terminal records with missing acknowledgments.
+Legacy records without ownership/lease fields never expire automatically.
+
+For the original transaction deployment, with all clients paused:
+
+```powershell
+python scripts/maintenance/recover_legacy.py --txn-id LEGACY_TXN_ID
+python scripts/maintenance/recover_legacy.py --txn-id LEGACY_TXN_ID --run
+```
+
+Repeat `--txn-id` to select multiple records. The first command displays a plan.
+The helper verifies all three source KV coordinators are stopped, quorum-reads
+the selected records, and submits ABORTED decisions for legacy PENDING records
+through the replicated metadata API. Existing commits are preserved. Restarted
+KV workers durably finish participants and acknowledge them. No ownership,
+acknowledgments or local timeout decisions are fabricated.
+
+This operation assumes every coordinator is one of the stopped source KV
+processes. Active external coordinators, concurrent administration and owned
+transactions are outside its scope. Failed delivery remains outstanding; the
+drain predicate is unchanged. Decisions and source data remain durable.
+
+## Validation gate
+
+1. Outstanding transactions and incomplete deliveries drain. The journal is
+   checked again after stopping KV admission.
+2. All source processes and other volume consumers are stopped. A network-isolated
+   helper mounts source volumes read-only and copies one range replica at a time
+   to private temporary storage. Pebble opens that copy read-only because even
+   read-only mode acquires a writable lock. Scratch capacity must cover the
+   largest range replica. Each copy is removed after inspection.
+3. Export reconstructs committed Raft suffixes beyond participant checkpoints,
+   selects the greatest committed prefix and rejects equal-index disagreement,
+   prepared intents, legacy values, corruption and inconsistent range identity.
+4. Imports use absent-key guards and stable batch IDs, followed by byte-for-byte
+   readback. Every assigned node/range pair has the expected live key count;
+   unassigned nodes return range-not-found. Split/moved ranges contain live data.
+5. A guarded cross-range transfer changes 100/100 to 90/110 and deletes its
+   temporary keys afterward.
+6. One destination KV process is hard-killed. Value readback succeeds through
+   surviving quorums, then succeeds again after all destination KV processes
+   restart. Physical placement is checked again.
+7. `--verify-bank` runs an audited 40-second bank workload. It initializes and
+   changes the destination's ten benchmark accounts after the preservation
+   checks. It does not alter the retained source. Correctness requires nonzero
+   audits/activity and zero balance violations; UNKNOWN/SKIPPED is rejected.
+
+## Evidence and client cutover
+
+Each run writes `.local-tests/migrations/RUN_ID/report.json`, `snapshot.json`,
+`compose.json`, command logs and optional `bank.json`. Snapshots contain real
+values and remain excluded from Git. Reports include image IDs, source
+fingerprints, snapshot checksums, placement observations and timings.
+Maintenance time includes export/import, fault/restart and bank validation.
+
+PASS leaves the source stopped and the destination running. Historical IDs,
+timestamps and snapshots remain part of the source epoch. New clients connect
+explicitly to the destination; old request IDs/snapshots are not portable across
+epochs. After destination writes, restarting the source is not lossless rollback.
+
+For the default published layout, gRPC uses loopback ports 27001..27003,
+metadata HTTP uses 28080, and KV HTTP uses 28081..28083:
+
+```powershell
+go run ./cmd/kvvisualizer --listen 127.0.0.1:8091 --addrs localhost:27001,localhost:27002,localhost:27003 --metadata-urls http://localhost:28080 --node-http-urls http://localhost:28081,http://localhost:28082,http://localhost:28083
+```
+
+The frontend at <http://localhost:8091> observes routing and placement; it does not
+execute migration. Reloading starts a fresh browser observation history.
+
+Stop/resume or test one replica using the generated Compose file:
+
+```powershell
+$targetCompose = '.local-tests/migrations/RUN_ID/compose.json'
+docker compose -f $targetCompose ps
+docker compose -f $targetCompose kill --signal KILL kv3
+docker compose -f $targetCompose start kv3
+docker compose -f $targetCompose stop
+```
+
+Each range retains two voters while one KV process is down. More simultaneous
+voter failures can remove quorum. `stop` retains containers and volumes.
+
+## Recorded result
+
+The December 14 three-node run passed import/readback for 961 values, placement,
+cross-range transfer, replica crash, complete KV restart and banking checks.
+Its bank accounts were subsequently restored through an explicit guarded
+transaction and all 961 original values were verified again. That preservation
+step was a separate operational check; `--verify-bank` itself changes benchmark
+balances. [Structured evidence](maintenance-validation.json) records the scope.

@@ -110,7 +110,8 @@ def destination_config(target, layout, image, metadata_image, publish=False, own
                 METADATA_HTTP_PEERS=metahttp, RANGE_NODES=http), volumes=[name + "-data:/data"])
     if publish:
         services["metadata"]["ports"] = ["127.0.0.1:28080:8080"]
-    services["tools"] = dict(image=image, profiles=["tools"], entrypoint=[], networks=["migration"])
+    services["tools"] = dict(image=image, profiles=["tools"], entrypoint=[], networks=["migration"],
+                             environment=dict(KV_ADDRS=",".join(f"kv{i}:7000" for i in nodes)))
     labels = {"kvmaintenance.owner": owner}
     for service in services.values():
         service["labels"] = labels
@@ -123,6 +124,9 @@ def destination_config(target, layout, image, metadata_image, publish=False, own
 class Migration:
     def __init__(self, args, layout):
         self.args, self.layout = args, layout
+        files = getattr(args, "source_compose", None)
+        self.source = ["docker", "compose"] + [part for path in files for part in ("-f", path)] if files else SOURCE
+        self.source_kv = list(KV)
         self.directory = ROOT / ".local-tests" / "migrations" / (datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6])
         self.directory.mkdir(parents=True)
         self.compose_path = self.directory / "compose.json"
@@ -204,15 +208,19 @@ class Migration:
         raise TimeoutError(f"Timed out: {description}; last error={last}")
 
     def discover(self):
-        config = json.loads(self.command(SOURCE + ["config", "--format", "json"]))
+        config = json.loads(self.command(self.source + ["config", "--format", "json"]))
+        source_nodes = sorted(int(name[2:]) for name in config["services"] if re.fullmatch(r"kv[1-8]", name))
+        if not source_nodes or source_nodes != list(range(1, len(source_nodes) + 1)):
+            raise ValueError("Source needs contiguous KV node IDs 1..N, N<=8")
+        self.source_kv = [f"kv{i}" for i in source_nodes]
         if config["name"] == self.args.target:
             raise ValueError("Destination must differ from source")
         for kind in ("container", "volume", "network"):
             listing = ["docker", "ps", "-aq"] if kind == "container" else ["docker", kind, "ls", "-q"]
             if self.command(listing + ["--filter", "label=com.docker.compose.project=" + self.args.target]):
                 raise ValueError("Destination resources already exist; choose a new target")
-        for name in KV + META:
-            ids = self.command(SOURCE + ["ps", "-aq", name]).splitlines()
+        for name in self.source_kv + META:
+            ids = self.command(self.source + ["ps", "-aq", name]).splitlines()
             if len(ids) != 1:
                 raise ValueError("Expected one existing source container for " + name)
             cid = ids[0]
@@ -221,12 +229,12 @@ class Migration:
             if (not info["State"]["Running"] or info["Config"]["Labels"].get("com.docker.compose.project") != config["name"] or
                     info["HostConfig"]["RestartPolicy"]["Name"] not in ("", "no") or len(mounts) != 1 or
                     mounts[0]["Type"] != "volume" or mounts[0]["Destination"] != "/data"):
-                raise ValueError("Source must be the running six-volume static deployment with restart disabled")
-            if name in KV and not {"KV_TRANSACTIONS=true", "KV_TXN_RECOVERY=true", "KV_TXN_TOPOLOGY_FENCING=true"}.issubset(info["Config"]["Env"]):
+                raise ValueError("Source must have one independent volume per running static service with restart disabled")
+            if name in self.source_kv and not {"KV_TRANSACTIONS=true", "KV_TXN_RECOVERY=true", "KV_TXN_TOPOLOGY_FENCING=true"}.issubset(info["Config"]["Env"]):
                 raise ValueError("Source requires transactions, owned recovery and topology fencing")
             self.ids[name] = cid
             self.source_volumes[name] = mounts[0]["Name"]
-        if len(set(self.source_volumes.values())) != 6:
+        if len(set(self.source_volumes.values())) != len(self.source_kv) + len(META):
             raise ValueError("Source volumes must be independent")
         for volume in self.source_volumes.values():
             consumers = self.command(["docker", "ps", "-q", "--filter", "volume=" + volume]).splitlines()
@@ -235,8 +243,8 @@ class Migration:
         ranges = self.api(self.ids["metadata"], "/api/metadata/ranges")["ranges"]
         self.source_layout = validate_layout([{k: (r[k] or "") if k in ("startKey", "endKey") else r[k]
             for k in ("id", "startKey", "endKey", "replicaIds")} for r in ranges])
-        if {node for r in self.source_layout for node in r["replicaIds"]} != {1, 2, 3}:
-            raise ValueError("This source driver supports node IDs 1,2,3")
+        if {node for r in self.source_layout for node in r["replicaIds"]} != set(source_nodes):
+            raise ValueError("Source layout nodes must match the configured KV services")
         self.report.update(source_project=config["name"], source_container_ids=self.ids, source_layout=self.source_layout)
         self.report["changes"] = describe_changes(self.source_layout, self.layout)
 
@@ -316,7 +324,7 @@ print(json.dumps(out))
             started = time.monotonic()
             # Set before stopping so a partial Docker-stop failure still recovers.
             self.source_stopped = True
-            self.command(["docker", "stop"] + [self.ids[name] for name in KV])
+            self.command(["docker", "stop"] + [self.ids[name] for name in self.source_kv])
             if self.api(self.ids["metadata"], "/internal/transactions")["transactions"]:
                 raise RuntimeError("Transactions appeared during shutdown; resume, pause clients and retry")
             self.command(["docker", "stop"] + [self.ids[name] for name in META])
@@ -325,9 +333,10 @@ print(json.dumps(out))
             self.export_name = "kvmaintenance-export-" + self.owner
             export = ["docker", "run", "--rm", "--name", self.export_name, "--label", "kvmaintenance.owner=" + self.owner,
                       "--network", "none", "--entrypoint", "kvmigrate"]
-            for i, name in enumerate(KV, 1):
+            for i, name in enumerate(self.source_kv, 1):
                 export += ["--mount", f"type=volume,src={self.source_volumes[name]},dst=/source/{i},readonly"]
-            export += [image, "export", "--layout-json", json.dumps(self.source_layout), "--roots", "1=/source/1,2=/source/2,3=/source/3"]
+            export += [image, "export", "--layout-json", json.dumps(self.source_layout), "--roots",
+                       ",".join(f"{i}=/source/{i}" for i in range(1, len(self.source_kv) + 1))]
             raw = self.command(export, timeout=300).encode()
             self.report["export_seconds"] = time.monotonic() - export_started
             snapshot = json.loads(raw)
@@ -406,6 +415,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layout", default=str(ROOT / "deploy" / "maintenance-layout.json"))
     parser.add_argument("--target", required=True, help="fresh Compose project name")
+    parser.add_argument("--source-compose", action="append", help="source Compose file; repeat for overlays (default: transaction deployment)")
     parser.add_argument("--run", action="store_true", help="perform migration; default is an offline plan")
     parser.add_argument("--publish", action="store_true", help="publish destination ports on loopback for manual cutover/demo")
     parser.add_argument("--verify-bank", action="store_true", help="run a 40s bank gate after migration checks; resets the destination benchmark accounts")

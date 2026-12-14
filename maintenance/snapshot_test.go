@@ -2,17 +2,69 @@ package maintenance
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/api/kvpb"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/multiraft"
 	"github.com/SiddarthVuppunahalli/sharded-raft-transactional-kv-store/transactions"
+	"github.com/cockroachdb/pebble"
+	"github.com/cockroachdb/pebble/vfs"
 	"go.etcd.io/raft/v3/raftpb"
 )
+
+func TestExportDoesNotAcquireOrWriteSourceLock(t *testing.T) {
+	root := t.TempDir()
+	sourceReplica(t, root, []byte("preserved"), true)
+	// No DB process is running. Make the source LOCK unavailable to Pebble:
+	// direct ReadOnly opens also require this lock, including on read-only mounts.
+	if runtime.GOOS == "windows" {
+		path := filepath.Join(root, "range-1", "LOCK")
+		if err := os.Chmod(path, 0444); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(path, 0644)
+	} else {
+		lock, err := pebble.LockDirectory(filepath.Join(root, "range-1"), vfs.Default)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+	}
+	hashes := func() map[string][32]byte {
+		out := map[string][32]byte{}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err == nil {
+				out[path] = sha256.Sum256(data)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	before := hashes()
+	snapshot, err := Export([]transactions.RangeBinding{{ID: 1, ReplicaIDs: []uint64{1}}}, map[uint64]string{1: root})
+	if err != nil || len(snapshot.Entries) != 1 || string(snapshot.Entries[0].Value) != "preserved" {
+		t.Fatalf("export with unavailable source lock: %+v %v", snapshot, err)
+	}
+	if !reflect.DeepEqual(before, hashes()) {
+		t.Fatal("export changed source files")
+	}
+}
 
 func sourceReplica(t *testing.T, root string, value []byte, finish bool, replicas ...uint64) {
 	t.Helper()

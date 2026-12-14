@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"unicode/utf8"
@@ -61,7 +62,9 @@ func (s Snapshot) Validate() error {
 	return nil
 }
 
-// Export reads every configured source replica through a read-only Pebble open.
+// Export copies each stopped source replica to private scratch space, then opens
+// that copy read-only. Pebble's directory lock needs a writable file even with
+// ReadOnly enabled; source volumes remain mounted strictly read-only.
 // The greatest durable commit index supplies each range's committed prefix.
 // Equal-index replicas must agree. All source processes must already be stopped.
 func Export(layout []transactions.RangeBinding, roots map[uint64]string) (Snapshot, error) {
@@ -79,7 +82,7 @@ func Export(layout []transactions.RangeBinding, roots map[uint64]string) (Snapsh
 			if !ok {
 				return s, fmt.Errorf("source replica %d is missing", id)
 			}
-			store, err := multiraft.OpenReadOnlyPebbleStorage(filepath.Join(root, fmt.Sprintf("range-%d", b.ID)))
+			store, cleanup, err := openExportReplica(filepath.Join(root, fmt.Sprintf("range-%d", b.ID)))
 			if err != nil {
 				return s, err
 			}
@@ -101,6 +104,7 @@ func Export(layout []transactions.RangeBinding, roots map[uint64]string) (Snapsh
 				state, index, err = store.LoadCommittedMaintenanceState()
 			}
 			closeErr := store.Close()
+			cleanup()
 			if err != nil {
 				return s, err
 			}
@@ -138,4 +142,22 @@ func Export(layout []transactions.RangeBinding, roots map[uint64]string) (Snapsh
 		return s, err
 	}
 	return s, s.Validate()
+}
+
+func openExportReplica(source string) (*multiraft.PebbleStorage, func(), error) {
+	scratch, err := os.MkdirTemp("", "kvmaintenance-replica-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(scratch) }
+	if err := os.CopyFS(scratch, os.DirFS(source)); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("copy stopped replica %s: %w", source, err)
+	}
+	store, err := multiraft.OpenReadOnlyPebbleStorage(scratch)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return store, cleanup, nil
 }
