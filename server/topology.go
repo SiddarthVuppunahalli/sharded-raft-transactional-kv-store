@@ -46,3 +46,23 @@ func (n *Node) validateLocalBinding(b transactions.RangeBinding) error {
 	}
 	return fmt.Errorf("range %d topology fencing requires persistent local storage", b.ID)
 }
+
+// validateDecisionBinding checks a binding before delivering a journaled
+// decision. The range may have split since the transaction began, so it accepts
+// the same range with a smaller end key. This is safe because a split is
+// rejected while the range holds a prepared intent: at the split point the
+// transaction was either already finished here, and its outcome was kept, or
+// not prepared here, and a later prepare with the old boundaries is refused.
+// Requiring exact boundaries would deadlock with metadata, which publishes the
+// new boundaries only after every open transaction is acknowledged.
+func (n *Node) validateDecisionBinding(b transactions.RangeBinding) error {
+	local, err := n.localBinding(b.ID)
+	if err != nil {
+		return err
+	}
+	shrunk := local.EndKey != "" && (b.EndKey == "" || local.EndKey < b.EndKey)
+	if shrunk && local.StartKey == b.StartKey {
+		b.EndKey = local.EndKey
+	}
+	return n.validateLocalBinding(b)
+}
