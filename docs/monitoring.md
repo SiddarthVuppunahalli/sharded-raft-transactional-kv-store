@@ -88,7 +88,7 @@ ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 AZURE_USER@MONITORING_VM_PU
 ```
 
 Open [Grafana](http://localhost:3000), log in as `admin` with your chosen password,
-and select **KV Store → Sharded KV Store - Operations**. Its direct path is
+and select **KV Store â†’ Sharded KV Store - Operations**. Its direct path is
 `/d/kvstore-operations`. Check [Prometheus targets](http://localhost:9090/targets)
 if panels have no data. No public inbound 3000/9090 rule is required.
 
@@ -100,28 +100,47 @@ long-term operation.
 
 ## Local Compose setup
 
-Start the transaction cluster and visualizer using the existing deployment
-guides, rebuilding both Go images. Then use the local overlay and its
-`targets-local` files to select the deployment to scrape:
+Start the database and frontend using the [README quick start](../README.md#run-locally-fresh-deployment).
+Choose the monitoring command that matches the application deployment.
 
-```sh
-export GRAFANA_ADMIN_PASSWORD='REPLACE_WITH_A_STRONG_PASSWORD'
-docker compose -p kvmonitor -f deploy/docker-compose.monitoring.yml -f deploy/docker-compose.monitoring.local.yml up -d
+### Fresh default deployment
+
+The base monitoring file uses `monitoring/targets`, configured for Docker Desktop
+host ports 8081..8083 and frontend port 8090. It does not require an application
+network attachment:
+
+```powershell
+$env:GRAFANA_ADMIN_PASSWORD = 'replace-with-a-local-admin-password'
+$monitorCompose = @('-p', 'kvmonitor', '-f', 'deploy/docker-compose.monitoring.yml')
+docker compose @monitorCompose up -d
 ```
 
-The local targets currently follow the migrated three-node demo on Docker
-Desktop: `host.docker.internal:28081`, `:28082`, `:28083`, and the host frontend
-at `host.docker.internal:8091`. These endpoints were verified reachable from the
-Prometheus container. For the original deployment, change them to its published
-ports (8081..8083 and 8090), or use service DNS on the correct shared network.
+### Published migration target
 
-The overlay also attaches the retained `kvstore_kvnet` network. If that network
-does not exist, set `KV_MONITOR_NETWORK` to an existing application network.
-An attachment to the original network does not redirect service DNS to a newly
-migrated project: stale `kv1:8080` / `visualizer:8080` targets will still fail.
-The host-published targets above avoid that ambiguity between retained epochs.
-Monitoring startup does not start/restart the app. Open Grafana at
-`http://localhost:3000/d/kvstore-operations`.
+The local overlay uses `monitoring/targets-local`: KV host ports 28081..28083
+and the native frontend at port 8091. Start that frontend using the migrated
+command in [maintenance migration](maintenance-migration.md) first. Replace
+`RUN_ID` with the successful migration's evidence directory:
+
+```powershell
+$targetCompose = '.local-tests/migrations/RUN_ID/compose.json'
+$targetConfig = Get-Content $targetCompose -Raw | ConvertFrom-Json
+$env:KV_MONITOR_NETWORK = "$($targetConfig.name)_migration"
+$env:GRAFANA_ADMIN_PASSWORD = 'replace-with-a-local-admin-password'
+$monitorCompose = @('-p', 'kvmonitor', '-f', 'deploy/docker-compose.monitoring.yml', '-f', 'deploy/docker-compose.monitoring.local.yml')
+docker compose @monitorCompose up -d
+```
+
+These endpoints use `host.docker.internal` and were verified reachable from
+Prometheus on Docker Desktop. The overlay additionally attaches the generated
+target network; setting `KV_MONITOR_NETWORK` avoids relying on an old source
+network. Service DNS such as `kv1:8080` only works on the correct shared network.
+
+Monitoring startup does not start/restart the application. Open
+<http://localhost:3000/d/kvstore-operations>. The username is `admin`, with the
+password configured above for a fresh volume. Existing Grafana volumes retain
+their current password. Stop/resume monitoring with
+`docker compose @monitorCompose stop` / `docker compose @monitorCompose start`.
 
 Prometheus reloads these target files automatically within ten seconds and
 scrapes every five seconds. Check <http://localhost:9090/targets>; all three KV

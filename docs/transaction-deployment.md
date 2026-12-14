@@ -2,12 +2,15 @@
 
 ## Fresh local cluster
 
-Run from the repository root with Docker Desktop available:
+The [README quick start](../README.md#run-locally-fresh-deployment) is the complete
+fresh-start sequence, including prerequisites, smoke checks and frontend launch.
+The commands here run from the repository root with Docker Desktop available:
 
 ```powershell
 $txnCompose = @('-f', 'docker-compose.yml', '-f', 'deploy/docker-compose.transactions.yml')
 docker compose @txnCompose config --quiet
-docker compose @txnCompose up -d --build
+docker compose @txnCompose build kv1 metadata
+docker compose @txnCompose up -d --wait --wait-timeout 120
 ```
 
 The overlay creates three KV services and three metadata replicas, each with an
@@ -19,6 +22,10 @@ After leader election, register the default two-range map:
 ```powershell
 docker compose @txnCompose exec metadata python -m backend.cmd.ranges register --node-url http://kv1:8080 --range-ids 1,2 --metadata-url http://metadata:8080
 ```
+
+Registration returns the two descriptors. A transient startup connection or
+election error can be retried after a few seconds. This registration command is
+for the default deployment only; a migrated target retains its own registered map.
 
 The default ranges are before `m` and `m` onward, both replicated on nodes 1,2,3.
 Custom splits require matching range IDs. Transaction mode rejects legacy
